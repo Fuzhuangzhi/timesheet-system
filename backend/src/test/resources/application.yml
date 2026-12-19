@@ -1,0 +1,19 @@
+server:
+  port: 0
+spring:
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:5432/timesheet_test
+    username: timesheet
+    password: timesheet
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    open-in-view: false
+app:
+  jwt-secret: test-only-jwt-secret-please-change-32b
+  jwt-hours: 12
+  sms-driver: local
+  wechat-driver: local
+  wecom-driver: local
+  notify-driver: local
+  cors-origins: http://localhost:5173

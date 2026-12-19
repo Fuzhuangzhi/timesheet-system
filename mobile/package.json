@@ -1,0 +1,9 @@
+{
+  "name": "timesheet-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "uni-app 源码，覆盖 APP 与企业微信小程序，调用同一套 Java API",
+  "scripts": {
+    "dev:h5": "echo 请使用 HBuilderX 或 uni-app CLI 运行本目录"
+  }
+}
