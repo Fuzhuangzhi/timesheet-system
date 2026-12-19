@@ -9,6 +9,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -33,6 +35,11 @@ public class ApiAdvice {
         String msg = ex.getBindingResult().getFieldErrors().stream()
                 .findFirst().map(err -> err.getField() + " " + err.getDefaultMessage()).orElse("参数不合法");
         return ResponseEntity.badRequest().body(error("VALIDATION_FAILED", msg, null));
+    }
+
+    @ExceptionHandler({NoHandlerFoundException.class, NoResourceFoundException.class})
+    public ResponseEntity<Map<String, Object>> missing(Exception ex) {
+        return ResponseEntity.status(404).body(error("NOT_FOUND", "接口不存在", null));
     }
 
     @ExceptionHandler(Exception.class)

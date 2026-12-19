@@ -1,241 +1,183 @@
 <template>
-  <h2>审批流程配置</h2>
-  <div class="row"><button class="primary" @click="open()">新建流程</button></div>
-  <p v-if="error" class="error">{{ error }}</p>
-  <DataTable :rows="rows" :columns="columns">
-    <template #actions="{ row }">
-      <button @click="open(row)">编辑</button>
-      <button @click="editDiagram(row)">流程图</button>
-      <button @click="setStatus(row, row.status === 'active' ? 'disable' : 'enable')">{{ row.status === 'active' ? '停用' : '启用' }}</button>
-    </template>
-  </DataTable>
-  <div v-if="form" class="dialog-mask" @click.self="form = null">
-    <div class="card" style="width:min(640px,96vw)">
-      <h3>{{ form.id ? '编辑流程' : '新建流程' }}</h3>
-      <div class="field"><label>流程名称 *</label><input v-model="form.name" /></div>
-      <div class="field"><label>适用范围</label>
-        <select v-model="form.scope_type"><option value="all">全部</option><option value="department">部门</option><option value="project">项目</option></select>
-      </div>
-      <div class="field" v-if="form.scope_type !== 'all'"><label>范围 ID（逗号分隔）</label><input v-model="form.scope_ids_text" placeholder="例如 1,2" /></div>
-      <div class="field"><label>优先级（数字越小越优先）</label><input type="number" v-model="form.priority" /></div>
-      <div class="field" v-if="!form.id"><label>审批级数预设</label>
-        <select v-model="form.preset">
-          <option value="0">0 级（提交即通过）</option>
-          <option value="1">1 级（项目负责人）</option>
-          <option value="2">2 级（项目负责人 + 部门负责人）</option>
-          <option value="4">4 级示例</option>
-        </select>
-      </div>
-      <p v-if="formError" class="error">{{ formError }}</p>
-      <div class="row"><button class="primary" @click="save">保存</button><button @click="form = null">取消</button></div>
-    </div>
-  </div>
-  <div v-if="diagram" class="dialog-mask" @click.self="diagram = null">
-    <div class="card" style="width:min(720px,96vw)">
-      <h3>流程图：{{ diagram.name }}（版本 {{ diagram.version }}）</h3>
-      <p class="muted">拖动审批节点可以调整顺序。点击节点可改名称、审批人和超时小时。</p>
-      <div class="flow canvas">
-        <div v-for="(n, i) in diagram.nodes" :key="n.id" class="flow-item"
-          :draggable="!['start', 'end'].includes(n.type)"
-          @dragstart="dragIndex = i" @dragover.prevent @drop="dropNode(i)"
-          @click="selected = i">
-          <div class="node" :class="[n.type, { on: selected === i }]">{{ n.name }}
-            <div class="muted" v-if="n.approver_type">审批人：{{ APPROVER[n.approver_type] || n.approver_type }}</div>
-          </div>
-          <div v-if="i < diagram.nodes.length - 1" class="arrow">↓</div>
-        </div>
-      </div>
-      <div class="row">
-        <button @click="addNode('approval')">添加审批节点</button>
-        <button @click="addNode('cc')">添加抄送节点</button>
-        <button @click="addNode('condition')">添加条件分支</button>
-        <button class="danger" @click="removeNode">删除选中节点</button>
-      </div>
-      <div v-if="current && !['start', 'end'].includes(current.type)" class="card">
-        <div class="field"><label>节点名称</label><input v-model="current.name" @input="syncJson" /></div>
-        <div class="field" v-if="current.type === 'approval'"><label>审批人</label>
-          <select v-model="current.approver_type" @change="syncJson">
-            <option v-for="(label, key) in APPROVER" :key="key" :value="key">{{ label }}</option>
-          </select>
-        </div>
-        <div class="field" v-if="current.type === 'approval'"><label>超时小时</label><input type="number" v-model="current.timeout_hours" @input="syncJson" /></div>
-        <div class="field" v-if="current.type !== 'condition'"><label>下一节点</label>
-          <select :value="nextOf(current.id)" @change="setNext(current.id, $event.target.value)">
-            <option v-for="n in diagram.nodes" :key="n.id" :value="n.id">{{ n.name }}</option>
-          </select>
-        </div>
-        <div v-if="current.type === 'condition'">
-          <div class="field" v-for="(branch, bi) in current.branches || []" :key="bi">
-            <label>分支 {{ bi + 1 }}</label>
-            <div class="row">
-              <select v-model="branch.field" @change="syncJson"><option value="hours">工时</option><option value="project_id">项目</option></select>
-              <select v-model="branch.op" @change="syncJson"><option value=">">大于</option><option value=">=">大于等于</option><option value="<">小于</option><option value="<=">小于等于</option><option value="=">等于</option></select>
-              <input type="number" v-model="branch.value" @input="syncJson" />
-              <select v-model="branch.to" @change="syncJson"><option v-for="n in diagram.nodes" :key="n.id" :value="n.id">{{ n.name }}</option></select>
-            </div>
-          </div>
-          <button @click="addBranch">添加分支</button>
-          <div class="field"><label>其他情况走向</label>
-            <select v-model="current.default_to" @change="syncJson"><option v-for="n in diagram.nodes" :key="n.id" :value="n.id">{{ n.name }}</option></select>
-          </div>
-        </div>
-      </div>
-      <div class="field"><label>节点定义 JSON</label><textarea v-model="diagram.json" rows="10"></textarea></div>
-      <p v-if="formError" class="error">{{ formError }}</p>
-      <div class="row">
-        <button @click="validate">校验</button>
-        <button class="primary" @click="saveDiagram">保存流程图</button>
-        <button @click="diagram = null">关闭</button>
+  <section class="panel split">
+    <div>
+      <button class="primary" @click="create">新建流程</button>
+      <ListToolbar list="flows" :selected="selected" :rows="flows" label-key="name" :fields="['name']" @done="load" />
+      <div class="side-list">
+        <button v-for="flow in flows" :key="flow.id" :class="{ active: current?.id === flow.id }" @click="open(flow)">
+          <input type="checkbox" :value="flow.id" v-model="selected" @click.stop />
+          {{ flow.name }} <span class="tag" :class="statusTag(flow.status)">{{ statusText(flow.status) }}</span>
+          <div class="muted">{{ flow.scope_type }} · 版本 {{ flow.current_version }}</div>
+          <div class="muted">{{ flow.created_by_name }} {{ flow.created_at }}</div>
+          <div class="muted">{{ flow.updated_by_name }} {{ flow.updated_at }}</div>
+        </button>
       </div>
     </div>
-  </div>
+    <div v-if="current">
+      <div class="tabs">
+        <button :class="{ active: tab === 'diagram' }" @click="tab = 'diagram'">流程图</button>
+        <button :class="{ active: tab === 'avoid' }" @click="tab = 'avoid'">审批人回避</button>
+        <button :class="{ active: tab === 'versions' }" @click="tab = 'versions'">版本记录</button>
+      </div>
+      <div v-if="tab === 'diagram'">
+        <label>流程名称</label><input v-model="current.name" />
+        <label>适用范围</label>
+        <select v-model="current.scope_type"><option value="all">全部</option><option value="department">指定部门</option><option value="project">指定项目</option></select>
+        <select v-if="current.scope_type === 'department'" multiple v-model="current.scope_ids"><option v-for="item in departments" :key="item.id" :value="item.id">{{ item.name }}</option></select>
+        <select v-if="current.scope_type === 'project'" multiple v-model="current.scope_ids"><option v-for="item in projects" :key="item.id" :value="item.id">{{ item.code }} {{ item.name }}</option></select>
+        <label>优先级</label><input v-model="current.priority" />
+        <div class="row">
+          <button class="ghost" @click="addNode('approval')">添加审批节点</button>
+          <button class="ghost" @click="addNode('condition')">添加条件分支</button>
+          <button class="ghost" @click="addNode('cc')">添加抄送节点</button>
+        </div>
+        <div v-for="(node, index) in nodes" :key="node.id" class="flow-node" @click="selectedNode = node">
+          <strong>{{ node.name || node.type }}</strong>
+          <span class="muted"> {{ node.type }}</span>
+          <button v-if="node.type !== 'start' && node.type !== 'end'" class="ghost" @click.stop="removeNode(index)">删除</button>
+          <button v-if="index > 1" class="ghost" @click.stop="move(index, -1)">上移</button>
+          <button v-if="node.type !== 'start' && node.type !== 'end'" class="ghost" @click.stop="move(index, 1)">下移</button>
+        </div>
+        <div v-if="selectedNode && selectedNode.type === 'approval'">
+          <label>节点名称</label><input v-model="selectedNode.name" />
+          <label>审批人</label>
+          <select v-model="selectedNode.approver_type">
+            <option value="project_manager">项目负责人</option>
+            <option value="department_head">部门负责人</option>
+            <option value="specified_user">指定用户</option>
+            <option value="specified_role">指定角色</option>
+          </select>
+          <select v-if="selectedNode.approver_type === 'specified_user'" v-model="selectedNode.approver_id"><option v-for="item in users" :key="item.id" :value="item.id">{{ item.display }}</option></select>
+          <select v-if="selectedNode.approver_type === 'specified_role'" v-model="selectedNode.approver_id"><option v-for="item in roles" :key="item.id" :value="item.id">{{ item.name }}</option></select>
+          <label>审批时限（小时）</label><input v-model="selectedNode.timeout_hours" />
+          <label>驳回去向</label>
+          <select v-model="selectedNode.reject_to">
+            <option value="submitter">退回提交人</option>
+            <option value="previous">退回上一级</option>
+          </select>
+        </div>
+        <div v-if="selectedNode && selectedNode.type === 'condition'">
+          <label>条件字段</label>
+          <select v-model="selectedNode.field"><option value="hours">工时</option><option value="project_id">项目</option><option value="department_id">部门</option></select>
+          <label>比较</label>
+          <select v-model="selectedNode.op"><option>></option><option>>=</option><option>&lt;</option><option>=</option></select>
+          <label>比较值</label><input v-model="selectedNode.value" />
+        </div>
+        <p class="muted">0 级流程只保留开始和结束。保存后只影响之后新提交的工时。</p>
+        <p v-if="errors.length" class="error">{{ errors.join('；') }}</p>
+        <p v-if="notice" class="ok">{{ notice }}</p>
+        <div class="row">
+          <button class="ghost" @click="validate">流程校验</button>
+          <button class="primary" @click="save">保存并发布版本</button>
+          <button class="ghost" @click="toggle">{{ current.status === 'active' ? '停用' : '启用' }}</button>
+        </div>
+      </div>
+      <div v-else-if="tab === 'avoid'">
+        <p>审批人不能审批自己提交的工时。审批人是提交人本人时，转给上一级审批人；上一级也是本人或不存在时，转给系统管理员。</p>
+        <p>如果提交人本身就是唯一的系统管理员，由另一位管理员处理；没有其他管理员时，记录保持审批中，并标记为待指定审批人。</p>
+      </div>
+      <div v-else>
+        <div v-for="item in versions" :key="item.version" class="flow-node">版本 {{ item.version }} · {{ item.created_at }}</div>
+      </div>
+    </div>
+  </section>
 </template>
+
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { api } from '../api'
-import DataTable from '../components/DataTable.vue'
-import { AUDIT_COLUMNS } from '../components/table'
-const APPROVER = { project_manager: '项目负责人', department_head: '部门负责人', role: '指定角色', user: '指定用户', self_select: '提交人自选' }
-const SCOPE = { all: '全部', department: '部门', project: '项目' }
-const rows = ref([]); const error = ref(''); const form = ref(null); const formError = ref(''); const diagram = ref(null)
-const dragIndex = ref(null); const selected = ref(null)
-const current = computed(() => diagram.value && selected.value != null ? diagram.value.nodes[selected.value] : null)
-function syncJson() {
-  const nodes = diagram.value.nodes
-  let edges = diagram.value.edges || []
-  const branched = nodes.some(n => n.type === 'condition')
-  if (!branched) {
-    edges = []
-    for (let i = 0; i < nodes.length - 1; i++) edges.push({ from: nodes[i].id, to: nodes[i + 1].id })
-  }
-  diagram.value.edges = edges
-  diagram.value.json = JSON.stringify({ nodes, edges }, null, 2)
+import ListToolbar from '../components/ListToolbar.vue'
+import { statusTag, statusText } from '../session'
+
+const flows = ref([])
+const departments = ref([])
+const projects = ref([])
+const users = ref([])
+const roles = ref([])
+const current = ref(null)
+const nodes = ref([])
+const selectedNode = ref(null)
+const selected = ref([])
+const versions = ref([])
+const tab = ref('diagram')
+const errors = ref([])
+const notice = ref('')
+
+async function load() {
+  flows.value = (await api('/api/v1/approval-flows')).data || []
+  departments.value = (await api('/api/v1/departments')).data || []
+  projects.value = (await api('/api/v1/projects?page_size=100')).data || []
+  users.value = (await api('/api/v1/directory/users')).data || []
+  roles.value = (await api('/api/v1/roles')).data || []
 }
-function nextOf(id) {
-  const edge = (diagram.value.edges || []).find(e => e.from === id)
-  return edge ? edge.to : ''
+async function open(flow) {
+  current.value = { ...flow, scope_ids: [...(flow.scope_ids || [])] }
+  const diagram = (await api('/api/v1/approval-flows/' + flow.id + '/diagram')).data
+  nodes.value = (diagram.definition?.nodes || []).map(node => ({ reject_to: 'submitter', ...node }))
+  versions.value = (await api('/api/v1/approval-flows/' + flow.id + '/versions')).data || []
+  selectedNode.value = null
+  tab.value = 'diagram'
 }
-function setNext(id, to) {
-  const edges = diagram.value.edges || []
-  const edge = edges.find(e => e.from === id)
-  if (edge) edge.to = to
-  else edges.push({ from: id, to })
-  diagram.value.edges = edges
-  const nodes = diagram.value.nodes
-  diagram.value.json = JSON.stringify({ nodes, edges }, null, 2)
-}
-function addBranch() {
-  if (!current.value || current.value.type !== 'condition') return
-  if (!current.value.branches) current.value.branches = []
-  const end = diagram.value.nodes.find(n => n.type === 'end')
-  current.value.branches.push({ field: 'hours', op: '>', value: 8, to: end ? end.id : '' })
-  syncJson()
-}
-function dropNode(i) {
-  const from = dragIndex.value
-  dragIndex.value = null
-  if (from == null || from === i) return
-  const nodes = diagram.value.nodes
-  if (['start', 'end'].includes(nodes[from].type) || ['start', 'end'].includes(nodes[i].type)) return
-  const [moved] = nodes.splice(from, 1)
-  nodes.splice(i, 0, moved)
-  selected.value = i
-  syncJson()
+function create() {
+  current.value = { name: '新审批流程', scope_type: 'all', scope_ids: [], priority: 30, status: 'disabled' }
+  nodes.value = [
+    { id: 'start', type: 'start', name: '提交' },
+    { id: 'end', type: 'end', name: '结束' }
+  ]
 }
 function addNode(type) {
-  const nodes = diagram.value.nodes
-  const end = nodes.findIndex(n => n.type === 'end')
-  const at = end < 0 ? nodes.length : end
   const id = type + Date.now()
-  const node = { id, type, name: type === 'cc' ? '抄送' : type === 'condition' ? '条件分支' : '审批', approver_type: type === 'approval' ? 'project_manager' : undefined, timeout_hours: type === 'approval' ? 24 : undefined }
-  if (type === 'condition') { node.branches = [{ field: 'hours', op: '>', value: 8, to: nodes[at] ? nodes[at].id : 'end' }]; node.default_to = nodes[at] ? nodes[at].id : 'end' }
-  nodes.splice(at, 0, node)
-  selected.value = at
-  syncJson()
+  const node = type === 'approval'
+    ? { id, type, name: '审批节点', approver_type: 'project_manager', timeout_hours: 24 }
+    : type === 'condition'
+      ? { id, type, name: '条件分支', field: 'hours', op: '>', value: 8 }
+      : { id, type, name: '抄送' }
+  nodes.value.splice(nodes.value.length - 1, 0, node)
 }
-function removeNode() {
-  if (!current.value || ['start', 'end'].includes(current.value.type)) { formError.value = '请选择要删除的审批、抄送或条件节点'; return }
-  diagram.value.nodes.splice(selected.value, 1)
-  selected.value = null
-  syncJson()
+function removeNode(index) { nodes.value.splice(index, 1) }
+function move(index, delta) {
+  const target = index + delta
+  if (target < 1 || target >= nodes.value.length - 1) return
+  const [node] = nodes.value.splice(index, 1)
+  nodes.value.splice(target, 0, node)
 }
-const columns = [
-  { key: 'name', label: '流程名称' }, { key: 'scope_type', label: '适用范围', get: r => SCOPE[r.scope_type] || r.scope_type },
-  { key: 'priority', label: '优先级' }, { key: 'current_version', label: '版本' }, { key: 'status', label: '状态', status: true }, ...AUDIT_COLUMNS
-]
-function presetDef(n) {
-  const nodes = [{ id: 'start', type: 'start', name: '提交' }]
+function definition() {
   const edges = []
-  if (n === 0) {
-    edges.push({ from: 'start', to: 'end' })
-  } else {
-    const types = ['project_manager', 'department_head', 'role', 'user']
-    let prev = 'start'
-    for (let i = 1; i <= n; i++) {
-      const id = 'a' + i
-      nodes.push({ id, type: 'approval', name: '第' + i + '级审批', approver_type: types[(i - 1) % types.length], timeout_hours: 24 })
-      edges.push({ from: prev, to: id }); prev = id
-    }
-    edges.push({ from: prev, to: 'end' })
-  }
-  nodes.push({ id: 'end', type: 'end', name: '结束' })
-  return { nodes, edges }
-}
-async function load() { try { rows.value = (await api('/api/v1/approval-flows')).data } catch (e) { error.value = e.message } }
-function open(row) {
-  formError.value = ''
-  form.value = row
-    ? { id: row.id, name: row.name, scope_type: row.scope_type || 'all', scope_ids_text: Array.isArray(row.scope_ids) ? row.scope_ids.join(',') : '', priority: row.priority || 10 }
-    : { id: null, name: '', scope_type: 'all', scope_ids_text: '', priority: 10, preset: '2' }
-}
-async function save() {
-  formError.value = ''
-  if (!form.value.name.trim()) { formError.value = '流程名称必填'; return }
-  const body = {
-    name: form.value.name,
-    scope_type: form.value.scope_type,
-    scope_ids: form.value.scope_ids_text ? form.value.scope_ids_text.split(',').map(s => Number(s.trim())).filter(Boolean) : [],
-    priority: Number(form.value.priority)
-  }
-  if (!form.value.id) body.definition = presetDef(Number(form.value.preset))
-  try {
-    await api(form.value.id ? '/api/v1/approval-flows/' + form.value.id : '/api/v1/approval-flows', { method: form.value.id ? 'PUT' : 'POST', body: JSON.stringify(body) })
-    form.value = null; await load()
-  } catch (e) { formError.value = e.message }
-}
-async function editDiagram(row) {
-  formError.value = ''
-  try {
-    const body = await api('/api/v1/approval-flows/' + row.id + '/diagram')
-    const def = body.data.definition
-    diagram.value = { id: row.id, name: row.name, version: body.data.version, nodes: def.nodes || [], edges: def.edges || [], json: JSON.stringify(def, null, 2) }
-  } catch (e) { error.value = e.message }
+  for (let i = 0; i < nodes.value.length - 1; i++) edges.push({ from: nodes.value[i].id, to: nodes.value[i + 1].id })
+  const packed = nodes.value.map(node => {
+    if (node.type !== 'condition') return node
+    return { ...node, branches: [{ field: node.field, op: node.op, value: Number(node.value), to: nodes.value[nodes.value.length - 1].id }], default_to: nodes.value[nodes.value.indexOf(node) + 1]?.id }
+  })
+  return { nodes: packed, edges }
 }
 async function validate() {
-  formError.value = ''
+  errors.value = []
+  if (!current.value.id) {
+    errors.value = nodes.value.some(node => node.type === 'approval' && !node.approver_type) ? ['审批节点未设置审批人'] : []
+    return
+  }
+  const body = await api('/api/v1/approval-flows/' + current.value.id + '/diagram/validate', { method: 'POST', body: JSON.stringify({ definition: definition() }) })
+  errors.value = body.data.errors || []
+}
+async function save() {
+  errors.value = []
+  notice.value = ''
   try {
-    const def = JSON.parse(diagram.value.json)
-    await api('/api/v1/approval-flows/' + diagram.value.id + '/diagram/validate', { method: 'POST', body: JSON.stringify({ definition: def }) })
-    formError.value = '校验通过'
-    diagram.value.nodes = def.nodes || []
-  } catch (e) { formError.value = e.message }
+    const payload = { ...current.value, scope_ids: (current.value.scope_ids || []).map(Number), definition: definition() }
+    if (current.value.id) await api('/api/v1/approval-flows/' + current.value.id, { method: 'PUT', body: JSON.stringify(payload) })
+    else {
+      const body = await api('/api/v1/approval-flows', { method: 'POST', body: JSON.stringify(payload) })
+      current.value.id = body.data.id
+    }
+    notice.value = '已保存。新版本只影响之后提交的工时。'
+    await load()
+  } catch (e) { errors.value = [e.message] }
 }
-async function saveDiagram() {
-  formError.value = ''
-  try {
-    const def = JSON.parse(diagram.value.json)
-    await api('/api/v1/approval-flows/' + diagram.value.id + '/diagram', { method: 'PUT', body: JSON.stringify({ definition: def }) })
-    diagram.value = null; await load()
-  } catch (e) { formError.value = e.message }
+async function toggle() {
+  const action = current.value.status === 'active' ? 'disable' : 'enable'
+  await api('/api/v1/approval-flows/' + current.value.id + '/' + action, { method: 'POST' })
+  await load()
+  current.value.status = action === 'enable' ? 'active' : 'disabled'
 }
-async function setStatus(row, action) {
-  try { await api('/api/v1/approval-flows/' + row.id + '/' + action, { method: 'POST' }); await load() } catch (e) { error.value = e.message }
-}
-onMounted(load)
+onMounted(() => load().catch(e => { errors.value = [e.message] }))
 </script>
-
-<style scoped>
-.canvas { padding: 8px; border: 1px dashed #cbd5e1; border-radius: 8px; }
-.node.on { outline: 2px solid #2563eb; }
-.flow-item { cursor: grab; }
-</style>

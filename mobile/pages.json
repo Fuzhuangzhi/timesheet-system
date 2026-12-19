@@ -1,90 +1,35 @@
 {
   "pages": [
-    {
-      "path": "pages/login/login",
-      "style": {
-        "navigationBarTitleText": "登录"
-      }
-    },
-    {
-      "path": "pages/index/index",
-      "style": {
-        "navigationBarTitleText": "首页"
-      }
-    },
-    {
-      "path": "pages/todos/todos",
-      "style": {
-        "navigationBarTitleText": "我的待办"
-      }
-    },
-    {
-      "path": "pages/timesheet/timesheet",
-      "style": {
-        "navigationBarTitleText": "工时申报"
-      }
-    },
-    {
-      "path": "pages/detail/detail",
-      "style": {
-        "navigationBarTitleText": "工时详情"
-      }
-    },
-    {
-      "path": "pages/approval/approval",
-      "style": {
-        "navigationBarTitleText": "审批"
-      }
-    },
-    {
-      "path": "pages/messages/messages",
-      "style": {
-        "navigationBarTitleText": "消息"
-      }
-    },
-    {
-      "path": "pages/notify/notify",
-      "style": {
-        "navigationBarTitleText": "通知设置"
-      }
-    },
-    {
-      "path": "pages/mine/mine",
-      "style": {
-        "navigationBarTitleText": "我的"
-      }
-    }
+    { "path": "pages/login/login", "style": { "navigationBarTitleText": "登录" } },
+    { "path": "pages/index/index", "style": { "navigationBarTitleText": "首页" } },
+    { "path": "pages/records/records", "style": { "navigationBarTitleText": "申报记录" } },
+    { "path": "pages/approval/approval", "style": { "navigationBarTitleText": "审批" } },
+    { "path": "pages/messages/messages", "style": { "navigationBarTitleText": "消息" } },
+    { "path": "pages/mine/mine", "style": { "navigationBarTitleText": "我的" } },
+    { "path": "pages/timesheet/timesheet", "style": { "navigationBarTitleText": "工时申报" } },
+    { "path": "pages/todos/todos", "style": { "navigationBarTitleText": "我的待办" } },
+    { "path": "pages/detail/detail", "style": { "navigationBarTitleText": "申报详情" } },
+    { "path": "pages/password/password", "style": { "navigationBarTitleText": "修改密码" } },
+    { "path": "pages/bindings/bindings", "style": { "navigationBarTitleText": "账号绑定" } },
+    { "path": "pages/preferences/preferences", "style": { "navigationBarTitleText": "通知偏好" } },
+    { "path": "pages/statistics/statistics", "style": { "navigationBarTitleText": "工时统计" } },
+    { "path": "pages/dashboard/dashboard", "style": { "navigationBarTitleText": "可视化大屏" } }
   ],
+  "tabBar": {
+    "color": "#667085",
+    "selectedColor": "#2F80ED",
+    "backgroundColor": "#ffffff",
+    "list": [
+      { "pagePath": "pages/index/index", "text": "首页" },
+      { "pagePath": "pages/records/records", "text": "申报记录" },
+      { "pagePath": "pages/approval/approval", "text": "审批" },
+      { "pagePath": "pages/messages/messages", "text": "消息" },
+      { "pagePath": "pages/mine/mine", "text": "我的" }
+    ]
+  },
   "globalStyle": {
     "navigationBarTextStyle": "white",
     "navigationBarBackgroundColor": "#12324d",
     "backgroundColor": "#f4f6f8"
-  },
-  "tabBar": {
-    "color": "#64748b",
-    "selectedColor": "#2F80ED",
-    "backgroundColor": "#ffffff",
-    "list": [
-      {
-        "pagePath": "pages/index/index",
-        "text": "首页"
-      },
-      {
-        "pagePath": "pages/timesheet/timesheet",
-        "text": "申报记录"
-      },
-      {
-        "pagePath": "pages/approval/approval",
-        "text": "审批"
-      },
-      {
-        "pagePath": "pages/messages/messages",
-        "text": "消息"
-      },
-      {
-        "pagePath": "pages/mine/mine",
-        "text": "我的"
-      }
-    ]
   }
 }

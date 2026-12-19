@@ -1,147 +1,270 @@
 <template>
-  <div class="layout app-layout">
-    <aside class="side nav">
-      <div class="brand"><span class="logo">时</span><span>工时管理</span></div>
-      <template v-for="g in groups" :key="g.name">
-        <div v-if="g.items.length" class="group">{{ g.name }}</div>
-        <button v-for="m in g.items" :key="m.key" :class="{ active: page === m.key }" @click="go(m.key)">{{ m.label }}</button>
-      </template>
+  <div class="layout">
+    <aside>
+      <h2>工时系统</h2>
+      <p>{{ user.name || user.login_name || '平台管理员' }}</p>
+      <button v-for="item in menus" :key="item.id" :class="{ active: page === item.id }" @click="page = item.id">{{ item.label }}</button>
+      <button @click="logout">退出</button>
     </aside>
-    <div class="content">
-      <header class="topbar">
-        <h2>{{ title }}</h2>
-        <div class="top-right">
-          <button v-if="!platform" class="bell" @click="showMessages = !showMessages">消息<span v-if="unread" class="badge">{{ unread }}</span></button>
-          <span v-if="roleNames" class="muted">{{ roleNames }}</span>
-          <div class="user-menu">
-            <button @click="menuOpen = !menuOpen">{{ user.nickname || user.name || user.login_name || '平台管理员' }} {{ menuOpen ? '▴' : '▾' }}</button>
-            <div v-if="menuOpen" class="dropdown">
-              <button v-if="!platform" @click="go('password')">修改密码</button>
-              <button @click="logout">退出登录</button>
-            </div>
-          </div>
+    <main>
+      <p v-if="error" class="error">{{ error }}</p>
+      <p v-if="notice" class="muted">{{ notice }}</p>
+
+      <section v-if="page === 'projects'" class="panel">
+        <h2>项目管理</h2>
+        <div class="row">
+          <input v-model="projectForm.name" placeholder="项目名称" />
+          <input v-model="projectForm.manager" placeholder="负责人用户编号" />
+          <input v-model="projectForm.start" placeholder="开始日期" />
+          <input v-model="projectForm.end" placeholder="结束日期" />
+          <button class="primary" @click="createProject">新建项目</button>
+          <button @click="download('/api/v1/lists/projects/import-template', 'projects-template.xlsx')">下载模板</button>
+          <input type="file" @change="importFile('projects', $event)" />
+          <button v-if="importJob" @click="download('/api/v1/lists/projects/import/' + importJob + '/errors', 'import-errors.xlsx')">下载错误详情</button>
         </div>
-      </header>
-      <div v-if="showMessages" class="msg-panel card">
-        <div class="row between"><strong>消息</strong><button @click="showMessages = false">关闭</button></div>
-        <div v-for="m in messages" :key="m.id" class="msg" @click="read(m)">
-          <strong>{{ m.title }}</strong><span>{{ m.content }}</span><small class="muted">{{ fmt(m.created_at) }} {{ m.read_at ? '已读' : '未读' }}</small>
+        <table>
+          <thead><tr><th>编号</th><th>名称</th><th>负责人</th><th>开始</th><th>结束</th><th>状态</th><th>创建人</th><th>创建时间</th><th>更新人</th><th>更新时间</th></tr></thead>
+          <tbody>
+            <tr v-for="row in projects" :key="row.id">
+              <td>{{ row.code }}</td><td>{{ row.name }}</td>
+              <td>{{ (row.managers || []).map(m => m.display).join('、') }}</td>
+              <td>{{ row.start_date }}</td><td>{{ row.end_date }}</td><td>{{ row.status }}</td>
+              <td>{{ row.created_by_name }}</td><td>{{ row.created_at }}</td>
+              <td>{{ row.updated_by_name }}</td><td>{{ row.updated_at }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section v-else-if="page === 'timesheets'" class="panel">
+        <h2>工时申报</h2>
+        <div class="row">
+          <select v-model="sheetForm.project_id">
+            <option disabled value="">选择项目</option>
+            <option v-for="p in selectable" :key="p.id" :value="p.id">{{ p.code }} {{ p.name }}</option>
+          </select>
+          <input v-model="sheetForm.work_date" type="date" />
+          <input v-model="sheetForm.hours" placeholder="工时" />
+          <input v-model="sheetForm.description" placeholder="工作内容" />
+          <button class="primary" @click="saveSheet(false)">保存草稿</button>
+          <button @click="saveSheet(true)">保存并提交</button>
         </div>
-        <p v-if="!messages.length" class="muted">暂无消息</p>
-      </div>
-      <main class="main">
-        <p v-if="mustChange" class="error">首次登录需要先修改初始密码。</p>
-        <component :is="current" v-if="current" />
-      </main>
-    </div>
+        <table>
+          <thead><tr><th>日期</th><th>项目</th><th>工时</th><th>状态</th><th>创建人</th><th>创建时间</th><th>更新人</th><th>更新时间</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="row in timesheets" :key="row.id">
+              <td>{{ row.work_date }}</td><td>{{ row.project_code }} {{ row.project_name }}</td><td>{{ row.hours }}</td><td>{{ row.status }}</td>
+              <td>{{ row.created_by_name }}</td><td>{{ row.created_at }}</td><td>{{ row.updated_by_name }}</td><td>{{ row.updated_at }}</td>
+              <td><button v-if="row.status === 'draft' || row.status === 'rejected'" @click="submitSheet(row.id)">提交</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section v-else-if="page === 'approvals'" class="panel">
+        <h2>审批中心</h2>
+        <table>
+          <thead><tr><th>提交人</th><th>项目</th><th>日期</th><th>工时</th><th>超时</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="row in pending" :key="row.id">
+              <td>{{ row.user_name }}</td><td>{{ row.project_name }}</td><td>{{ row.work_date }}</td><td>{{ row.hours }}</td><td>{{ row.is_overdue ? '是' : '否' }}</td>
+              <td>
+                <button @click="approve(row.id)">通过</button>
+                <button @click="reject(row.id)">驳回</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section v-else-if="page === 'users'" class="panel">
+        <h2>用户管理</h2>
+        <table>
+          <thead><tr><th>账号</th><th>姓名</th><th>昵称</th><th>状态</th><th>创建人</th><th>创建时间</th><th>更新人</th><th>更新时间</th></tr></thead>
+          <tbody>
+            <tr v-for="row in users" :key="row.id">
+              <td>{{ row.login_name }}</td><td>{{ row.name }}</td><td>{{ row.nickname }}</td><td>{{ row.status }}</td>
+              <td>{{ row.created_by_name }}</td><td>{{ row.created_at }}</td><td>{{ row.updated_by_name }}</td><td>{{ row.updated_at }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section v-else-if="page === 'dashboard'" class="panel">
+        <h2>可视化大屏</h2>
+        <div class="stats">
+          <div class="stat" v-for="row in stats" :key="row.key"><div>{{ row.label }}</div><strong>{{ row.hours }} 小时</strong></div>
+        </div>
+      </section>
+
+      <section v-else-if="page === 'audit'" class="panel">
+        <h2>操作记录</h2>
+        <p class="muted">操作记录只支持查询和导出，不能导入、批量修改或批量删除。</p>
+        <button @click="download('/api/v1/audit-logs/export', 'audit-logs.csv')">导出</button>
+        <table>
+          <thead><tr><th>操作人</th><th>模块</th><th>动作</th><th>结果</th><th>时间</th></tr></thead>
+          <tbody>
+            <tr v-for="row in audits" :key="row.id">
+              <td>{{ row.operator_name }}</td><td>{{ row.module }}</td><td>{{ row.action }}</td><td>{{ row.result }}</td><td>{{ row.created_at }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section v-else-if="page === 'platform'" class="panel">
+        <h2>平台租户</h2>
+        <div class="row">
+          <input v-model="tenantForm.code" placeholder="租户标识" />
+          <input v-model="tenantForm.name" placeholder="租户名称" />
+          <button class="primary" @click="createTenant">开通租户</button>
+        </div>
+        <table>
+          <thead><tr><th>标识</th><th>名称</th><th>状态</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="row in tenants" :key="row.id">
+              <td>{{ row.code }}</td><td>{{ row.name }}</td><td>{{ row.status }}</td>
+              <td>
+                <button @click="tenantStatus(row, 'disable')">停用</button>
+                <button @click="tenantStatus(row, 'enable')">启用</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section v-else class="panel">
+        <h2>待办</h2>
+        <ul><li v-for="row in todos" :key="row.id">{{ row.type }} · {{ row.timesheet?.project_name }} · {{ row.timesheet?.work_date }}</li></ul>
+      </section>
+    </main>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, clearSession, currentUser } from '../api'
-import { fmt } from '../components/table'
-import Todos from './Todos.vue'
-import MyTimesheets from './MyTimesheets.vue'
-import Timesheets from './Timesheets.vue'
-import Approvals from './Approvals.vue'
-import Statistics from './Statistics.vue'
-import Projects from './Projects.vue'
-import Users from './Users.vue'
-import Roles from './Roles.vue'
-import Flows from './Flows.vue'
-import Reports from './Reports.vue'
-import Dashboards from './Dashboards.vue'
-import Notifications from './Notifications.vue'
-import AuditLogs from './AuditLogs.vue'
-import Usage from './Usage.vue'
-import ErrorLogs from './ErrorLogs.vue'
-import Monitor from './Monitor.vue'
-import Storage from './Storage.vue'
-import Password from './Password.vue'
-import Platform from './Platform.vue'
+import { api, clearSession, currentUser, download } from '../api'
 
 const router = useRouter()
-const user = currentUser()
-const platform = user.platform_admin === true
-const mustChange = !!user.must_change_password
-const ALL = [
-  { key: 'todos', label: '我的待办', group: '工作', comp: Todos },
-  { key: 'my-timesheets', label: '工时申报', group: '工作', comp: MyTimesheets },
-  { key: 'timesheets', label: '我的申报', group: '工作', comp: Timesheets },
-  { key: 'approvals', label: '审批中心', group: '工作', comp: Approvals },
-  { key: 'statistics', label: '工时统计', group: '数据', comp: Statistics },
-  { key: 'reports', label: '报表中心', group: '数据', comp: Reports },
-  { key: 'dashboards', label: '可视化大屏', group: '数据', comp: Dashboards },
-  { key: 'users', label: '用户管理', group: '管理', comp: Users },
-  { key: 'projects', label: '项目管理', group: '管理', comp: Projects },
-  { key: 'roles', label: '角色管理', group: '管理', comp: Roles },
-  { key: 'flows', label: '审批流程配置', group: '管理', comp: Flows },
-  { key: 'notifications', label: '通知设置', group: '管理', comp: Notifications },
-  { key: 'audit-logs', label: '操作记录', group: '运维', comp: AuditLogs },
-  { key: 'usage', label: '使用统计', group: '运维', comp: Usage },
-  { key: 'error-logs', label: '接口错误日志', group: '运维', comp: ErrorLogs },
-  { key: 'monitor', label: '系统监控', group: '运维', comp: Monitor },
-  { key: 'storage', label: '文件存储', group: '运维', comp: Storage },
-  { key: 'password', label: '修改密码', group: '', comp: Password }
-]
-const allowed = Array.isArray(user.menus) ? user.menus : []
-const perms = user.permissions || []
-function visible(m) {
-  if (m.key === 'password') return false
-  if (allowed.includes(m.key)) return true
-  if (m.key === 'my-timesheets') return allowed.includes('timesheets') || perms.includes('timesheet.fill')
-  if (m.key === 'users') return perms.includes('user.manage') || perms.includes('department.manage')
-  return false
+const user = ref(currentUser())
+const page = ref('todos')
+const error = ref('')
+const notice = ref('')
+const projects = ref([])
+const timesheets = ref([])
+const selectable = ref([])
+const pending = ref([])
+const users = ref([])
+const stats = ref([])
+const audits = ref([])
+const todos = ref([])
+const tenants = ref([])
+const importJob = ref(null)
+const projectForm = reactive({ name: '', manager: '', start: '2026-03-01', end: '2026-06-30' })
+const sheetForm = reactive({ project_id: '', work_date: '2026-03-03', hours: '2', description: '' })
+const tenantForm = reactive({ code: '', name: '' })
+
+const menus = computed(() => {
+  if (user.value.login_name === undefined && localStorage.getItem('token')) {
+    return [{ id: 'platform', label: '平台租户' }]
+  }
+  const allowed = new Set(user.value.menus || [])
+  const all = [
+    { id: 'todos', label: '我的待办', menu: 'todos' },
+    { id: 'timesheets', label: '工时申报', menu: 'my-timesheets' },
+    { id: 'approvals', label: '审批中心', menu: 'approvals' },
+    { id: 'projects', label: '项目管理', menu: 'projects' },
+    { id: 'users', label: '用户管理', menu: 'users' },
+    { id: 'dashboard', label: '可视化大屏', menu: 'dashboards' },
+    { id: 'audit', label: '操作记录', menu: 'audit-logs' }
+  ]
+  return all.filter(item => allowed.has(item.menu) || (user.value.permissions || []).includes('user.manage'))
+})
+
+async function load() {
+  error.value = ''
+  try {
+    if (page.value === 'platform') tenants.value = (await api('/api/v1/platform/tenants')).data
+    if (page.value === 'projects') projects.value = (await api('/api/v1/projects')).data
+    if (page.value === 'timesheets') {
+      timesheets.value = (await api('/api/v1/timesheets')).data
+      selectable.value = (await api('/api/v1/timesheets/selectable-projects')).data
+    }
+    if (page.value === 'approvals') pending.value = (await api('/api/v1/approvals/pending')).data
+    if (page.value === 'users') users.value = (await api('/api/v1/admin/users')).data
+    if (page.value === 'dashboard') stats.value = (await api('/api/v1/statistics/by-project')).data
+    if (page.value === 'audit') audits.value = (await api('/api/v1/audit-logs')).data
+    if (page.value === 'todos') todos.value = (await api('/api/v1/todos')).data
+  } catch (e) {
+    error.value = e.message
+  }
 }
-const items = platform ? [{ key: 'platform', label: '租户管理', group: '平台', comp: Platform }] : ALL.filter(visible)
-const groups = computed(() => ['工作', '数据', '管理', '运维', '平台'].map(name => ({ name, items: items.filter(m => m.group === name) })))
-const page = ref(mustChange && !platform ? 'password' : (items.find(m => m.key === 'todos')?.key || items[0]?.key || 'password'))
-const current = computed(() => (ALL.concat(items)).find(m => m.key === page.value)?.comp)
-const title = computed(() => page.value === 'password' ? '修改密码' : (items.find(m => m.key === page.value)?.label || ''))
-const roleNames = computed(() => (user.roles || []).map(r => r.name || r).join('、'))
-const menuOpen = ref(false)
-const showMessages = ref(false)
-const messages = ref([])
-const unread = computed(() => messages.value.filter(m => !m.read_at).length)
-function go(key) { page.value = key; menuOpen.value = false }
-function onPageRequest(e) { if (e.detail) go(e.detail) }
-window.addEventListener('timesheet-page', onPageRequest)
-async function loadMessages() {
-  if (platform) return
-  try { messages.value = (await api('/api/v1/notifications')).data || [] } catch {}
+
+async function createProject() {
+  const manager = Number(projectForm.manager || user.value.id)
+  await api('/api/v1/projects', { method: 'POST', body: JSON.stringify({
+    name: projectForm.name, department_id: user.value.department_id, manager_ids: [manager], member_ids: [manager],
+    start_date: projectForm.start, end_date: projectForm.end
+  }) })
+  notice.value = '项目已创建，编号由系统生成'
+  await load()
 }
-async function read(m) {
-  if (m.read_at) return
-  try { await api('/api/v1/notifications/' + m.id + '/read', { method: 'POST' }); await loadMessages() } catch {}
+
+async function saveSheet(submit) {
+  await api('/api/v1/timesheets', { method: 'POST', body: JSON.stringify({ ...sheetForm, hours: Number(sheetForm.hours), submit }) })
+  await load()
 }
+
+async function submitSheet(id) {
+  await api('/api/v1/timesheets/' + id + '/submit', { method: 'POST' })
+  await load()
+}
+
+async function approve(id) {
+  await api('/api/v1/approvals/' + id + '/approve', { method: 'POST', body: JSON.stringify({ comment: '同意' }) })
+  await load()
+}
+
+async function reject(id) {
+  const reason = prompt('请填写驳回原因')
+  if (!reason) return
+  await api('/api/v1/approvals/' + id + '/reject', { method: 'POST', body: JSON.stringify({ reason }) })
+  await load()
+}
+
+async function importFile(list, event) {
+  const file = event.target.files[0]
+  if (!file) return
+  const data = new FormData()
+  data.append('file', file)
+  const body = await api('/api/v1/lists/' + list + '/import', { method: 'POST', body: data })
+  notice.value = body.data.message
+  importJob.value = body.data.has_errors ? body.data.job_id : null
+  await load()
+}
+
+async function createTenant() {
+  await api('/api/v1/platform/tenants', { method: 'POST', body: JSON.stringify(tenantForm) })
+  await load()
+}
+
+async function tenantStatus(row, action) {
+  await api('/api/v1/platform/tenants/' + row.id + '/' + action, { method: 'POST' })
+  await load()
+}
+
 async function logout() {
   try { await api('/api/v1/auth/logout', { method: 'POST' }) } catch {}
   clearSession()
   router.push('/login')
 }
-onMounted(loadMessages)
-</script>
 
-<style scoped>
-.app-layout { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
-.nav { background: #0f2742; color: #cbd5e1; padding: 16px 12px; display: flex; flex-direction: column; gap: 2px; }
-.brand { display: flex; align-items: center; gap: 8px; color: #fff; font-weight: 600; margin-bottom: 12px; }
-.logo { background: #2f80ed; color: #fff; border-radius: 6px; width: 28px; height: 28px; display: grid; place-items: center; }
-.group { font-size: 12px; color: #64748b; margin: 12px 8px 4px; }
-.nav button { text-align: left; background: transparent; color: #cbd5e1; border: 0; padding: 8px 12px; border-radius: 6px; }
-.nav button.active { background: #2f80ed; color: #fff; }
-.content { display: flex; flex-direction: column; min-width: 0; }
-.topbar { display: flex; justify-content: space-between; align-items: center; padding: 12px 24px; background: #fff; border-bottom: 1px solid #e2e8f0; }
-.topbar h2 { margin: 0; font-size: 18px; }
-.top-right { display: flex; align-items: center; gap: 16px; }
-.bell { position: relative; }
-.badge { background: #e5484d; color: #fff; border-radius: 999px; font-size: 11px; padding: 0 5px; margin-left: 4px; }
-.user-menu { position: relative; }
-.dropdown { position: absolute; right: 0; top: 110%; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; display: flex; flex-direction: column; min-width: 120px; z-index: 10; }
-.dropdown button { border: 0; text-align: left; }
-.msg-panel { position: absolute; right: 24px; top: 60px; width: 360px; z-index: 9; max-height: 70vh; overflow: auto; }
-.msg { display: flex; flex-direction: column; padding: 8px 0; border-bottom: 1px solid #f1f5f9; cursor: pointer; }
-.between { justify-content: space-between; }
-</style>
+watch(page, load)
+onMounted(async () => {
+  if (!user.value.menus && localStorage.getItem('token')) {
+    try { user.value = (await api('/api/v1/auth/me')).data } catch { page.value = 'platform' }
+  }
+  if (menus.value.length) page.value = menus.value[0].id
+  await load()
+})
+</script>

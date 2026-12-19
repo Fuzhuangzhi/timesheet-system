@@ -411,26 +411,6 @@ public class AdminService {
         return rows;
     }
 
-    public List<Map<String, Object>> handled(AppUser actor) {
-        permissions.assertCan(actor, "approval.handle");
-        Map<Long, Map<String, Object>> latest = new LinkedHashMap<>();
-        records.findAll().stream()
-                .filter(r -> actor.getTenantId().equals(r.getTenantId()) && actor.getId().equals(r.getOperatorId()))
-                .filter(r -> List.of("approve", "reject", "approved", "rejected").contains(r.getAction()))
-                .sorted((a, b) -> Long.compare(a.getId(), b.getId()))
-                .forEach(r -> {
-                    Timesheet sheet = timesheets.findById(r.getTimesheetId()).orElse(null);
-                    if (sheet == null || !actor.getTenantId().equals(sheet.getTenantId())) return;
-                    Map<String, Object> view = new LinkedHashMap<>(work.timesheetView(sheet));
-                    view.put("my_action", r.getAction());
-                    view.put("my_comment", r.getComment() == null ? "" : r.getComment());
-                    latest.put(sheet.getId(), view);
-                });
-        List<Map<String, Object>> rows = new ArrayList<>(latest.values());
-        java.util.Collections.reverse(rows);
-        return rows;
-    }
-
     public List<Map<String, Object>> flows(AppUser actor) {
         permissions.assertCan(actor, "flow.manage");
         return flows.findAll().stream().filter(f -> actor.getTenantId().equals(f.getTenantId())).map(this::flowView).toList();
@@ -504,7 +484,6 @@ public class AdminService {
                     map.put("target_id", t.getTargetId());
                     map.put("is_overdue", Boolean.TRUE.equals(t.getOverdue()));
                     map.put("created_at", t.getCreatedAt());
-                    work.auditFields(map, t.getCreatedBy(), t.getUpdatedBy(), t.getCreatedAt(), t.getUpdatedAt());
                     timesheets.findById(t.getTargetId()).ifPresent(sheet -> map.put("timesheet", work.timesheetView(sheet)));
                     return map;
                 }).toList();
@@ -520,13 +499,20 @@ public class AdminService {
     }
 
     public List<Map<String, Object>> statistics(AppUser actor, String group, boolean includePending, String start, String end) {
+        return statistics(actor, group, includePending ? "pending" : "approved", start, end, null);
+    }
+
+    public List<Map<String, Object>> statistics(AppUser actor, String group, String metricScope, String start, String end, Map<String, Object> filters) {
         permissions.assertCan(actor, "stats.view");
+        boolean includePending = "pending".equals(metricScope) || "all".equals(metricScope);
+        boolean includeAll = "all".equals(metricScope);
         Map<String, BigDecimal> sums = new LinkedHashMap<>();
         Map<String, String> labels = new LinkedHashMap<>();
         for (Timesheet sheet : timesheets.findAll()) {
             if (!actor.getTenantId().equals(sheet.getTenantId()) || !permissions.canViewTimesheet(actor, sheet)) continue;
-            if (!"approved".equals(sheet.getStatus()) && !(includePending && "pending".equals(sheet.getStatus()))) continue;
+            if (!includeAll && !"approved".equals(sheet.getStatus()) && !(includePending && "pending".equals(sheet.getStatus()))) continue;
             if (!inDate(sheet.getWorkDate(), start, end)) continue;
+            if (!matchFilter(sheet, filters)) continue;
             String key;
             String label;
             if ("project".equals(group)) {
@@ -537,6 +523,9 @@ public class AdminService {
                 key = owner == null || owner.getDepartmentId() == null ? "0" : String.valueOf(owner.getDepartmentId());
                 label = owner == null || owner.getDepartmentId() == null ? "未分配"
                         : departments.findById(owner.getDepartmentId()).map(Department::getName).orElse(key);
+            } else if ("date".equals(group)) {
+                key = String.valueOf(sheet.getWorkDate());
+                label = key;
             } else {
                 key = String.valueOf(sheet.getUserId());
                 label = users.findById(sheet.getUserId()).map(u -> u.getName() + " / " + u.getLoginName()).orElse(key);
@@ -544,9 +533,138 @@ public class AdminService {
             sums.put(key, sums.getOrDefault(key, BigDecimal.ZERO).add(sheet.getHours()));
             labels.put(key, label);
         }
+        Map<String, BigDecimal> approved = new LinkedHashMap<>();
+        Map<String, BigDecimal> pending = new LinkedHashMap<>();
+        for (Timesheet sheet : timesheets.findAll()) {
+            if (!actor.getTenantId().equals(sheet.getTenantId()) || !permissions.canViewTimesheet(actor, sheet)) continue;
+            if (!inDate(sheet.getWorkDate(), start, end)) continue;
+            if (!matchFilter(sheet, filters)) continue;
+            String key = statKey(group, sheet);
+            if ("approved".equals(sheet.getStatus())) approved.put(key, approved.getOrDefault(key, BigDecimal.ZERO).add(sheet.getHours()));
+            if ("pending".equals(sheet.getStatus())) pending.put(key, pending.getOrDefault(key, BigDecimal.ZERO).add(sheet.getHours()));
+            labels.putIfAbsent(key, statLabel(group, sheet));
+        }
         List<Map<String, Object>> rows = new ArrayList<>();
-        sums.forEach((key, hours) -> rows.add(Map.of("key", key, "label", labels.get(key), "hours", hours)));
+        labels.forEach((key, label) -> {
+            BigDecimal approvedHours = approved.getOrDefault(key, BigDecimal.ZERO);
+            BigDecimal pendingHours = pending.getOrDefault(key, BigDecimal.ZERO);
+            BigDecimal counted = includeAll ? sums.getOrDefault(key, BigDecimal.ZERO) : includePending ? approvedHours.add(pendingHours) : approvedHours;
+            if (counted.compareTo(BigDecimal.ZERO) == 0 && pendingHours.compareTo(BigDecimal.ZERO) == 0) return;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("key", key);
+            row.put("label", label);
+            row.put("approved_hours", approvedHours);
+            row.put("pending_hours", pendingHours);
+            row.put("hours", counted);
+            rows.add(row);
+        });
         return rows;
+    }
+
+    private boolean matchFilter(Timesheet sheet, Map<String, Object> filters) {
+        if (filters == null || filters.isEmpty()) return true;
+        if (filters.get("user_id") != null && !String.valueOf(filters.get("user_id")).equals(String.valueOf(sheet.getUserId()))) return false;
+        if (filters.get("project_id") != null && !String.valueOf(filters.get("project_id")).equals(String.valueOf(sheet.getProjectId()))) return false;
+        if (filters.get("department_id") != null) {
+            AppUser owner = users.findById(sheet.getUserId()).orElse(null);
+            if (owner == null || !String.valueOf(filters.get("department_id")).equals(String.valueOf(owner.getDepartmentId()))) return false;
+        }
+        if (filters.get("status") != null && !String.valueOf(filters.get("status")).equals(sheet.getStatus())) return false;
+        return true;
+    }
+
+    private String statKey(String group, Timesheet sheet) {
+        if ("project".equals(group)) return String.valueOf(sheet.getProjectId());
+        if ("date".equals(group)) return String.valueOf(sheet.getWorkDate());
+        if ("department".equals(group)) {
+            AppUser owner = users.findById(sheet.getUserId()).orElse(null);
+            return owner == null || owner.getDepartmentId() == null ? "0" : String.valueOf(owner.getDepartmentId());
+        }
+        return String.valueOf(sheet.getUserId());
+    }
+
+    private String statLabel(String group, Timesheet sheet) {
+        if ("project".equals(group)) return projects.findById(sheet.getProjectId()).map(Project::getName).orElse(String.valueOf(sheet.getProjectId()));
+        if ("date".equals(group)) return String.valueOf(sheet.getWorkDate());
+        if ("department".equals(group)) {
+            AppUser owner = users.findById(sheet.getUserId()).orElse(null);
+            if (owner == null || owner.getDepartmentId() == null) return "未分配";
+            return departments.findById(owner.getDepartmentId()).map(Department::getName).orElse("未分配");
+        }
+        return users.findById(sheet.getUserId()).map(u -> u.getName() + " / " + u.getLoginName()).orElse(String.valueOf(sheet.getUserId()));
+    }
+
+    public List<Map<String, Object>> directory(AppUser actor) {
+        return users.findAll().stream()
+                .filter(u -> actor.getTenantId().equals(u.getTenantId()) && "active".equals(u.getStatus()))
+                .map(u -> {
+                    Map<String, Object> map = new LinkedHashMap<>();
+                    map.put("id", u.getId());
+                    map.put("name", u.getName());
+                    map.put("nickname", u.getNickname() == null ? u.getName() : u.getNickname());
+                    map.put("login_name", u.getLoginName());
+                    map.put("department_id", u.getDepartmentId());
+                    map.put("display", (u.getNickname() == null ? u.getName() : u.getNickname()) + " / " + u.getLoginName());
+                    return map;
+                }).toList();
+    }
+
+    public List<Map<String, Object>> approvalHistory(AppUser actor) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (ApprovalRecord record : records.findAll()) {
+            if (!actor.getTenantId().equals(record.getTenantId()) || !actor.getId().equals(record.getOperatorId())) continue;
+            if (!List.of("approve", "reject").contains(record.getAction())) continue;
+            Timesheet sheet = timesheets.findById(record.getTimesheetId()).orElse(null);
+            if (sheet == null) continue;
+            Map<String, Object> view = work.timesheetView(sheet);
+            view.put("action", record.getAction());
+            view.put("comment", record.getComment());
+            view.put("acted_at", record.getCreatedAt());
+            rows.add(view);
+        }
+        return rows;
+    }
+
+    public List<Map<String, Object>> preferences(AppUser actor) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (NotificationChannel channel : channels.findAll()) {
+            if (!actor.getTenantId().equals(channel.getTenantId())) continue;
+            NotificationPreference pref = preferences.findAll().stream()
+                    .filter(p -> actor.getId().equals(p.getUserId()) && channel.getChannel().equals(p.getChannel()))
+                    .findFirst().orElse(null);
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("channel", channel.getChannel());
+            map.put("admin_enabled", Boolean.TRUE.equals(channel.getEnabled()));
+            map.put("enabled", "in_app".equals(channel.getChannel()) || (pref != null && Boolean.TRUE.equals(pref.getEnabled())));
+            map.put("locked", "in_app".equals(channel.getChannel()) || !Boolean.TRUE.equals(channel.getEnabled()));
+            rows.add(map);
+        }
+        return rows;
+    }
+
+    @Transactional
+    public List<Map<String, Object>> savePreferences(AppUser actor, List<Map<String, Object>> body) {
+        for (Map<String, Object> item : body) {
+            String channel = str(item.get("channel"));
+            if ("in_app".equals(channel)) continue;
+            NotificationPreference pref = preferences.findAll().stream()
+                    .filter(p -> actor.getId().equals(p.getUserId()) && channel.equals(p.getChannel()))
+                    .findFirst().orElseGet(NotificationPreference::new);
+            pref.setTenantId(actor.getTenantId());
+            pref.setUserId(actor.getId());
+            pref.setChannel(channel);
+            pref.setEnabled(Boolean.TRUE.equals(item.get("enabled")) || "true".equals(String.valueOf(item.get("enabled"))));
+            preferences.save(pref);
+        }
+        return preferences(actor);
+    }
+
+    public List<Map<String, Object>> flowVersions(AppUser actor, Long id) {
+        permissions.assertCan(actor, "flow.manage");
+        return versions.findAll().stream()
+                .filter(v -> actor.getTenantId().equals(v.getTenantId()) && id.equals(v.getFlowId()))
+                .map(v -> Map.<String, Object>of("version", v.getVersion(), "created_at", String.valueOf(v.getCreatedAt()), "definition", Jsons.map(v.getDefinition())))
+                .toList();
     }
 
     public List<Map<String, Object>> auditLogs(AppUser actor) {
@@ -572,75 +690,49 @@ public class AdminService {
 
     public Map<String, Object> usage(AppUser actor, String start, String end, String client) {
         permissions.assertCan(actor, "usage.view");
-        java.time.ZoneId zone = java.time.ZoneId.of("Asia/Shanghai");
-        java.time.Instant fromAt = start == null || start.isBlank() ? null : LocalDate.parse(start).atStartOfDay(zone).toInstant();
-        java.time.Instant toAt = end == null || end.isBlank() ? null : LocalDate.parse(end).plusDays(1).atStartOfDay(zone).toInstant();
         long logins = 0;
         java.util.Set<Long> people = new java.util.HashSet<>();
-        java.util.Set<Long> todayPeople = new java.util.HashSet<>();
-        java.util.Set<Long> weekPeople = new java.util.HashSet<>();
-        java.time.LocalDate today = java.time.LocalDate.now(zone);
-        java.time.LocalDate weekStart = today.minusDays(today.getDayOfWeek().getValue() - 1);
-        Map<String, java.util.Set<Long>> daily = new java.util.TreeMap<>();
-        Map<String, long[]> byClient = new LinkedHashMap<>();
-        Map<String, java.util.Set<Long>> clientPeople = new LinkedHashMap<>();
-        List<Map<String, Object>> recent = new ArrayList<>();
-        List<AuditLog> logs = auditLogs.findAll().stream()
-                .filter(l -> actor.getTenantId().equals(l.getTenantId()))
-                .filter(l -> List.of("login", "logout", "login_failed").contains(l.getAction()))
-                .sorted((a, b) -> Long.compare(b.getId(), a.getId()))
-                .toList();
-        for (AuditLog log : logs) {
+        for (AuditLog log : auditLogs.findAll()) {
+            if (!actor.getTenantId().equals(log.getTenantId()) || !"login".equals(log.getAction())) continue;
             if (client != null && !client.isBlank() && !client.equals(log.getClient())) continue;
-            java.time.Instant at = log.getCreatedAt();
-            if (fromAt != null && at != null && at.isBefore(fromAt)) continue;
-            if (toAt != null && at != null && !at.isBefore(toAt)) continue;
-            String day = at == null ? "" : at.atZone(zone).toLocalDate().toString();
-            String key = log.getClient() == null ? "unknown" : log.getClient();
-            if ("login".equals(log.getAction()) && "success".equals(log.getResult() == null ? "success" : log.getResult())) {
-                logins++;
-                if (log.getOperatorId() != null) {
-                    people.add(log.getOperatorId());
-                    daily.computeIfAbsent(day, k -> new java.util.HashSet<>()).add(log.getOperatorId());
-                    clientPeople.computeIfAbsent(key, k -> new java.util.HashSet<>()).add(log.getOperatorId());
-                    if (!day.isEmpty()) {
-                        java.time.LocalDate d = java.time.LocalDate.parse(day);
-                        if (d.equals(today)) todayPeople.add(log.getOperatorId());
-                        if (!d.isBefore(weekStart) && !d.isAfter(today)) weekPeople.add(log.getOperatorId());
-                    }
-                }
-                byClient.computeIfAbsent(key, k -> new long[]{0, 0})[1]++;
+            if (start != null && log.getCreatedAt() != null && log.getCreatedAt().isBefore(LocalDate.parse(start).atStartOfDay(java.time.ZoneId.of("Asia/Shanghai")).toInstant())) continue;
+            if (end != null && log.getCreatedAt() != null && log.getCreatedAt().isAfter(LocalDate.parse(end).plusDays(1).atStartOfDay(java.time.ZoneId.of("Asia/Shanghai")).toInstant())) continue;
+            logins++;
+            if (log.getOperatorId() != null) people.add(log.getOperatorId());
+        }
+        long enabled = users.findAll().stream().filter(u -> actor.getTenantId().equals(u.getTenantId()) && "active".equals(u.getStatus())).count();
+        Map<String, Long> byClient = new LinkedHashMap<>();
+        Map<String, java.util.Set<Long>> daily = new LinkedHashMap<>();
+        List<Map<String, Object>> recent = new ArrayList<>();
+        for (AuditLog log : auditLogs.findAll()) {
+            if (!actor.getTenantId().equals(log.getTenantId())) continue;
+            if (!"login".equals(log.getAction()) && !"logout".equals(log.getAction())) continue;
+            if ("login".equals(log.getAction()) && log.getCreatedAt() != null) {
+                String day = log.getCreatedAt().atZone(java.time.ZoneId.of("Asia/Shanghai")).toLocalDate().toString();
+                daily.computeIfAbsent(day, k -> new java.util.HashSet<>());
+                if (log.getOperatorId() != null) daily.get(day).add(log.getOperatorId());
+                byClient.put(log.getClient() == null ? "pc" : log.getClient(), byClient.getOrDefault(log.getClient() == null ? "pc" : log.getClient(), 0L) + 1);
             }
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", log.getId());
-            row.put("created_at", at);
-            row.put("operator_name", log.getOperatorName());
-            row.put("client", key);
-            row.put("action", log.getAction());
-            row.put("login_method", log.getLoginMethod());
-            row.put("result", log.getResult());
-            work.auditFields(row, log.getCreatedBy(), log.getUpdatedBy(), log.getCreatedAt(), log.getUpdatedAt());
-            if (recent.size() < 200) recent.add(row);
+            if (recent.size() < 20) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("operator_name", log.getOperatorName());
+                row.put("action", log.getAction());
+                row.put("client", log.getClient());
+                row.put("result", log.getResult());
+                row.put("created_at", log.getCreatedAt());
+                recent.add(row);
+            }
         }
         List<Map<String, Object>> dailyRows = new ArrayList<>();
-        daily.forEach((day, set) -> dailyRows.add(Map.of("date", day, "users", set.size())));
-        List<Map<String, Object>> clientRows = new ArrayList<>();
-        byClient.forEach((key, counts) -> {
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("client", key);
-            row.put("users", clientPeople.getOrDefault(key, java.util.Set.of()).size());
-            row.put("logins", counts[1]);
-            clientRows.add(row);
-        });
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("login_count", logins);
-        out.put("user_count", people.size());
-        out.put("today_users", todayPeople.size());
-        out.put("week_users", weekPeople.size());
-        out.put("daily", dailyRows);
-        out.put("clients", clientRows);
-        out.put("records", recent);
-        return out;
+        daily.forEach((day, ids) -> dailyRows.add(Map.of("date", day, "user_count", ids.size())));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("login_count", logins);
+        result.put("user_count", people.size());
+        result.put("enabled_accounts", enabled);
+        result.put("by_client", byClient);
+        result.put("daily", dailyRows);
+        result.put("recent", recent);
+        return result;
     }
 
     public List<Map<String, Object>> errorLogs(AppUser actor) {
@@ -656,7 +748,6 @@ public class AdminService {
                     map.put("message", log.getMessage());
                     map.put("status_code", log.getStatusCode());
                     map.put("created_at", log.getCreatedAt());
-                    work.auditFields(map, log.getCreatedBy(), log.getUpdatedBy(), log.getCreatedAt(), log.getUpdatedAt());
                     return map;
                 }).toList();
     }
@@ -702,8 +793,6 @@ public class AdminService {
                     map.put("content", m.getContent());
                     map.put("read_at", m.getReadAt());
                     map.put("created_at", m.getCreatedAt());
-                    map.put("event", m.getEvent());
-                    map.put("timesheet_id", m.getTimesheetId());
                     return map;
                 }).toList();
     }
@@ -726,7 +815,6 @@ public class AdminService {
             map.put("driver", c.getDriver());
             map.put("configured", c.getConfigEncrypted() != null && !c.getConfigEncrypted().isBlank());
             map.put("note", "local".equals(c.getDriver()) ? "本地模拟，未连接真实渠道" : "真实渠道需客户密钥");
-            work.auditFields(map, c.getCreatedBy(), c.getUpdatedBy(), c.getCreatedAt(), c.getUpdatedAt());
             return map;
         }).toList();
     }
@@ -751,7 +839,6 @@ public class AdminService {
             map.put("status", d.getStatus());
             map.put("error_message", d.getErrorMessage());
             map.put("sent_at", d.getSentAt());
-            work.auditFields(map, d.getCreatedBy(), d.getUpdatedBy(), d.getCreatedAt(), d.getUpdatedAt());
             return map;
         }).toList();
     }
@@ -810,6 +897,19 @@ public class AdminService {
         Map<String, Object> data = dashboardView(dashboard);
         data.put("by_project", statistics(actor, "project", false, null, null));
         data.put("by_user", statistics(actor, "user", false, null, null));
+        data.put("by_department", statistics(actor, "department", false, null, null));
+        data.put("by_date", statistics(actor, "date", false, null, null));
+        List<Map<String, Object>> overdue = timesheets.findAll().stream()
+                .filter(sheet -> actor.getTenantId().equals(sheet.getTenantId()) && permissions.canViewTimesheet(actor, sheet))
+                .filter(sheet -> Boolean.TRUE.equals(sheet.getOverdue()) && "pending".equals(sheet.getStatus()))
+                .map(work::timesheetView)
+                .toList();
+        data.put("overdue", overdue);
+        Map<String, Integer> status = new LinkedHashMap<>();
+        timesheets.findAll().stream()
+                .filter(sheet -> actor.getTenantId().equals(sheet.getTenantId()) && permissions.canViewTimesheet(actor, sheet))
+                .forEach(sheet -> status.put(sheet.getStatus(), status.getOrDefault(sheet.getStatus(), 0) + 1));
+        data.put("status_counts", status);
         return data;
     }
 
@@ -853,8 +953,13 @@ public class AdminService {
         permissions.assertCan(actor, "report.view");
         ReportScheme report = reports.findById(id).filter(r -> actor.getTenantId().equals(r.getTenantId()))
                 .orElseThrow(() -> new ApiException("NOT_FOUND", "报表不存在", 404));
-        String group = report.getDimensions() != null && report.getDimensions().contains("project") ? "project" : "user";
-        return Map.of("report", reportView(report), "rows", statistics(actor, group, false, null, null));
+        String dimensions = report.getDimensions() == null ? "" : report.getDimensions();
+        String group = dimensions.contains("department") ? "department" : dimensions.contains("project") ? "project" : dimensions.contains("date") ? "date" : "user";
+        Map<String, Object> filters = report.getFilters() == null ? Map.of() : Jsons.map(report.getFilters());
+        String start = filters.get("start_date") == null ? null : String.valueOf(filters.get("start_date"));
+        String end = filters.get("end_date") == null ? null : String.valueOf(filters.get("end_date"));
+        String metric = report.getMetricScope() == null ? "approved" : report.getMetricScope();
+        return Map.of("report", reportView(report), "rows", statistics(actor, group, metric, start, end, filters));
     }
 
     public List<Map<String, Object>> storageTypes(AppUser actor) {
@@ -865,7 +970,6 @@ public class AdminService {
             map.put("name", t.getName());
             map.put("adapter", t.getAdapter());
             map.put("status", t.getStatus());
-            work.auditFields(map, t.getCreatedBy(), t.getUpdatedBy(), t.getCreatedAt(), t.getUpdatedAt());
             return map;
         }).toList();
     }
@@ -884,11 +988,6 @@ public class AdminService {
         }
         if (body.get("name") != null) type.setName(str(body.get("name")));
         if (body.get("adapter") != null) type.setAdapter(str(body.get("adapter")));
-        if (body.get("status") != null) {
-            String status = str(body.get("status"));
-            if (!List.of("active", "disabled").contains(status)) throw new ApiException("VALIDATION_FAILED", "存储类型状态只能是启用或停用", 422);
-            type.setStatus(status);
-        }
         type.setParameterSchema(body.get("parameter_schema") == null ? "[]" : Jsons.write(body.get("parameter_schema")));
         type.setUpdatedBy(actor.getId());
         storageTypes.save(type);
@@ -906,7 +1005,6 @@ public class AdminService {
             map.put("is_active", c.getActive());
             map.put("status", c.getStatus());
             map.put("has_secret", c.getConfigEncrypted() != null && !c.getConfigEncrypted().isBlank());
-            work.auditFields(map, c.getCreatedBy(), c.getUpdatedBy(), c.getCreatedAt(), c.getUpdatedAt());
             return map;
         }).toList();
     }
@@ -1038,80 +1136,6 @@ public class AdminService {
         attachments.delete(attachment);
     }
 
-
-    public Map<String, Object> notificationPreferences(AppUser actor) {
-        List<NotificationPreference> saved = preferences.findAll().stream()
-                .filter(p -> actor.getId().equals(p.getUserId()) && actor.getTenantId().equals(p.getTenantId()))
-                .toList();
-        Map<String, Boolean> channelEnabled = new LinkedHashMap<>();
-        List<String> events = new ArrayList<>(List.of("approved", "rejected", "pending_approval", "overdue"));
-        for (NotificationPreference pref : saved) {
-            if ("_events".equals(pref.getChannel())) {
-                if (pref.getEvents() != null && !pref.getEvents().isBlank()) events = Jsons.strings(pref.getEvents());
-            } else if (pref.getChannel() != null) {
-                channelEnabled.put(pref.getChannel(), Boolean.TRUE.equals(pref.getEnabled()));
-            }
-        }
-        List<Map<String, Object>> channelRows = new ArrayList<>();
-        channelRows.add(prefChannel("in_app", "站内消息", true, true, true));
-        for (String[] item : new String[][]{{"app_push", "APP 推送"}, {"email", "邮件"}, {"wecom", "企业微信"}, {"feishu", "飞书"}, {"dingtalk", "钉钉"}}) {
-            boolean available = channels.findAll().stream().anyMatch(c -> actor.getTenantId().equals(c.getTenantId()) && item[0].equals(c.getChannel()) && Boolean.TRUE.equals(c.getEnabled()));
-            boolean enabled = available && channelEnabled.getOrDefault(item[0], true);
-            channelRows.add(prefChannel(item[0], item[1], enabled, available, false));
-        }
-        List<Map<String, Object>> eventRows = new ArrayList<>();
-        for (String[] item : new String[][]{{"approved", "审批通过"}, {"rejected", "审批驳回"}, {"pending_approval", "有新的申报待我审批"}, {"overdue", "审批超时提醒"}}) {
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("event", item[0]);
-            row.put("label", item[1]);
-            row.put("enabled", events.contains(item[0]));
-            eventRows.add(row);
-        }
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("channels", channelRows);
-        result.put("events", eventRows);
-        return result;
-    }
-
-    private Map<String, Object> prefChannel(String channel, String label, boolean enabled, boolean available, boolean locked) {
-        Map<String, Object> row = new LinkedHashMap<>();
-        row.put("channel", channel);
-        row.put("label", label);
-        row.put("enabled", enabled);
-        row.put("available", available);
-        row.put("locked", locked);
-        return row;
-    }
-
-    @Transactional
-    public Map<String, Object> saveNotificationPreferences(AppUser actor, Map<String, Object> body) {
-        List<NotificationPreference> saved = preferences.findAll().stream()
-                .filter(p -> actor.getId().equals(p.getUserId()) && actor.getTenantId().equals(p.getTenantId()))
-                .toList();
-        if (body.get("channels") instanceof Map<?, ?> channelMap) {
-            for (Map.Entry<?, ?> entry : channelMap.entrySet()) {
-                String channel = String.valueOf(entry.getKey());
-                if ("in_app".equals(channel) || "_events".equals(channel)) continue;
-                NotificationPreference pref = saved.stream().filter(p -> channel.equals(p.getChannel())).findFirst().orElseGet(NotificationPreference::new);
-                pref.setTenantId(actor.getTenantId());
-                pref.setUserId(actor.getId());
-                pref.setChannel(channel);
-                pref.setEnabled(Boolean.valueOf(String.valueOf(entry.getValue())));
-                preferences.save(pref);
-            }
-        }
-        if (body.get("events") instanceof List<?> eventList) {
-            NotificationPreference pref = saved.stream().filter(p -> "_events".equals(p.getChannel())).findFirst().orElseGet(NotificationPreference::new);
-            pref.setTenantId(actor.getTenantId());
-            pref.setUserId(actor.getId());
-            pref.setChannel("_events");
-            pref.setEnabled(true);
-            pref.setEvents(Jsons.write(eventList));
-            preferences.save(pref);
-        }
-        return notificationPreferences(actor);
-    }
-
     public Map<String, Object> bindings(AppUser actor) {
         return Map.of(
                 "phone", actor.getPhone() == null ? "" : actor.getPhone(),
@@ -1126,6 +1150,7 @@ public class AdminService {
         if (userId != null) permissions.assertCan(actor, "user.manage");
         if (body.get("phone") != null) assertUnique(actor.getTenantId(), user.getId(), "phone", str(body.get("phone")));
         if (body.get("wechat_openid") != null) assertUnique(actor.getTenantId(), user.getId(), "wechat", str(body.get("wechat_openid")));
+        if (body.get("wecom_userid") != null) assertUnique(actor.getTenantId(), user.getId(), "wecom", str(body.get("wecom_userid")));
         if (body.get("phone") != null) user.setPhone(blankToNull(str(body.get("phone"))));
         if (body.get("wechat_openid") != null) user.setWechatOpenid(blankToNull(str(body.get("wechat_openid"))));
         if (body.get("wecom_userid") != null) user.setWecomUserid(blankToNull(str(body.get("wecom_userid"))));
@@ -1135,7 +1160,7 @@ public class AdminService {
 
     public Map<String, Object> page(List<Map<String, Object>> rows, Integer page, Integer size) {
         int p = page == null || page < 1 ? 1 : page;
-        int s = size == null || size < 1 ? 20 : Math.min(size, 100);
+        int s = size == null || size < 1 ? 20 : Math.min(size, 500);
         int from = Math.min((p - 1) * s, rows.size());
         int to = Math.min(from + s, rows.size());
         Map<String, Object> body = new LinkedHashMap<>();
@@ -1147,7 +1172,7 @@ public class AdminService {
     private void assertUnique(Long tenantId, Long userId, String kind, String value) {
         if (value == null || value.isBlank()) return;
         boolean exists = users.findAll().stream().anyMatch(u -> tenantId.equals(u.getTenantId()) && !userId.equals(u.getId())
-                && ("phone".equals(kind) ? value.equals(u.getPhone()) : value.equals(u.getWechatOpenid())));
+                && ("phone".equals(kind) ? value.equals(u.getPhone()) : "wecom".equals(kind) ? value.equals(u.getWecomUserid()) : value.equals(u.getWechatOpenid())));
         if (exists) throw new ApiException("BINDING_EXISTS", "该绑定已被其他用户使用", 409);
     }
 
@@ -1174,7 +1199,6 @@ public class AdminService {
         map.put("code", tenant.getCode());
         map.put("name", tenant.getName());
         map.put("status", tenant.getStatus());
-        map.put("opened_at", tenant.getCreatedAt());
         work.auditFields(map, tenant.getCreatedBy(), tenant.getUpdatedBy(), tenant.getCreatedAt(), tenant.getUpdatedAt());
         return map;
     }
@@ -1189,6 +1213,8 @@ public class AdminService {
         map.put("department_id", user.getDepartmentId());
         map.put("phone", user.getPhone());
         map.put("email", user.getEmail());
+        map.put("wechat_openid", user.getWechatOpenid());
+        map.put("wecom_userid", user.getWecomUserid());
         map.put("status", user.getStatus());
         map.put("locked", Boolean.TRUE.equals(user.getLocked()));
         map.put("last_login_at", user.getLastLoginAt());
@@ -1204,9 +1230,23 @@ public class AdminService {
         map.put("name", role.getName());
         map.put("status", role.getStatus());
         map.put("data_scope", role.getDataScope());
+        map.put("data_scope_values", Jsons.longs(role.getDataScopeValues()));
         map.put("permissions", Jsons.strings(role.getPermissions()));
         map.put("menus", Jsons.strings(role.getMenus()));
         map.put("builtin", Boolean.TRUE.equals(role.getBuiltin()));
+        List<Map<String, Object>> members = new ArrayList<>();
+        for (UserRole link : userRoles.findAll()) {
+            if (!role.getId().equals(link.getRoleId())) continue;
+            users.findById(link.getUserId()).filter(u -> role.getTenantId().equals(u.getTenantId())).ifPresent(u -> {
+                Map<String, Object> member = new LinkedHashMap<>();
+                member.put("id", u.getId());
+                member.put("name", u.getName());
+                member.put("login_name", u.getLoginName());
+                member.put("nickname", u.getNickname());
+                members.add(member);
+            });
+        }
+        map.put("users", members);
         work.auditFields(map, role.getCreatedBy(), role.getUpdatedBy(), role.getCreatedAt(), role.getUpdatedAt());
         return map;
     }
@@ -1216,6 +1256,7 @@ public class AdminService {
         map.put("id", flow.getId());
         map.put("name", flow.getName());
         map.put("scope_type", flow.getScopeType());
+        map.put("scope_ids", Jsons.longs(flow.getScopeIds()));
         map.put("status", flow.getStatus());
         map.put("priority", flow.getPriority());
         map.put("current_version", flow.getCurrentVersion());
@@ -1233,7 +1274,11 @@ public class AdminService {
         map.put("message", log.getMessage());
         map.put("client", log.getClient());
         map.put("created_at", log.getCreatedAt());
-        work.auditFields(map, log.getCreatedBy(), log.getUpdatedBy(), log.getCreatedAt(), log.getUpdatedAt());
+        map.put("created_by", log.getOperatorId());
+        map.put("created_by_name", log.getOperatorName());
+        map.put("updated_by", log.getOperatorId());
+        map.put("updated_by_name", log.getOperatorName());
+        map.put("updated_at", log.getCreatedAt());
         return map;
     }
 
@@ -1254,9 +1299,11 @@ public class AdminService {
         map.put("id", report.getId());
         map.put("name", report.getName());
         map.put("metric_scope", report.getMetricScope());
+        map.put("dimensions", report.getDimensions() == null ? List.of() : Jsons.read(report.getDimensions(), List.class));
+        map.put("fields", report.getFields() == null ? List.of() : Jsons.read(report.getFields(), List.class));
+        map.put("filters", report.getFilters() == null ? Map.of() : Jsons.map(report.getFilters()));
         map.put("display_type", report.getDisplayType());
         map.put("share_scope", report.getShareScope());
-        map.put("dimensions", report.getDimensions() == null ? List.of() : Jsons.read(report.getDimensions(), List.class));
         work.auditFields(map, report.getCreatedBy(), report.getUpdatedBy(), report.getCreatedAt(), report.getUpdatedAt());
         return map;
     }

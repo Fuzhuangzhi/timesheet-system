@@ -1,27 +1,37 @@
 <template>
-  <h2>系统监控</h2>
-  <button @click="load">刷新</button>
-  <p v-if="error" class="error">{{ error }}</p>
-  <div class="row">
-    <div class="card" v-for="m in metrics" :key="m.key"><div class="muted">{{ m.label }}</div><strong>{{ fmt(current[m.key]) }}</strong></div>
-  </div>
-  <h3>历史采样</h3>
-  <DataTable :rows="history" :columns="columns" />
+  <section class="panel">
+    <p class="muted">每 5 秒刷新。数据库存储占用和连接数分开显示。</p>
+    <div class="stats">
+      <div class="stat"><div>CPU 占用率</div><strong>{{ pct(current.cpu_percent) }}</strong></div>
+      <div class="stat"><div>内存占用率</div><strong>{{ pct(current.memory_percent) }}</strong></div>
+      <div class="stat"><div>磁盘占用率</div><strong>{{ pct(current.disk_percent) }}</strong></div>
+      <div class="stat"><div>数据库存储</div><strong>{{ size(current.db_storage_bytes) }}</strong></div>
+      <div class="stat"><div>数据库连接数</div><strong>{{ current.db_connections }}</strong></div>
+    </div>
+    <h3>最近趋势</h3>
+    <div class="bars">
+      <span v-for="(row, index) in history" :key="index" :style="{ height: Math.max(8, Number(row.cpu_percent) || 0) + 'px' }"></span>
+    </div>
+    <p v-if="error" class="error">{{ error }}</p>
+  </section>
 </template>
+
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
-import DataTable from '../components/DataTable.vue'
-import { fmt } from '../components/table'
-const current = ref({}); const history = ref([]); const error = ref('')
-const metrics = [
-  { key: 'cpu_percent', label: 'CPU %' }, { key: 'memory_percent', label: '内存 %' }, { key: 'disk_percent', label: '磁盘 %' },
-  { key: 'db_connections', label: '数据库连接' }, { key: 'db_storage_bytes', label: '数据库存储' }, { key: 'sampled_at', label: '采样时间' }
-]
-const columns = metrics.map(m => ({ key: m.key, label: m.label, time: m.key === 'sampled_at' }))
+
+const current = ref({})
+const history = ref([])
+const error = ref('')
+let timer
+function pct(value) { return value == null ? '-' : Number(value).toFixed(1) + '%' }
+function size(value) { return value == null ? '-' : (Number(value) / 1024 / 1024).toFixed(1) + ' MB' }
 async function load() {
-  error.value = ''
-  try { current.value = (await api('/api/v1/monitor/current')).data; history.value = (await api('/api/v1/monitor/history')).data } catch (e) { error.value = e.message }
+  try {
+    current.value = (await api('/api/v1/monitor/current')).data || {}
+    history.value = ((await api('/api/v1/monitor/history')).data || []).slice(-12)
+  } catch (e) { error.value = e.message }
 }
-onMounted(load)
+onMounted(() => { load(); timer = setInterval(load, 5000) })
+onUnmounted(() => clearInterval(timer))
 </script>

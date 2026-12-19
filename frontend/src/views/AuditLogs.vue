@@ -1,30 +1,47 @@
 <template>
-  <h2>操作记录</h2>
-  <div class="row">
-    <input v-model="f.operator" placeholder="操作人" />
-    <input v-model="f.module" placeholder="模块" />
-    <input v-model="f.action" placeholder="操作" />
-    <input type="date" v-model="f.from" /><span>至</span><input type="date" v-model="f.to" />
-  </div>
-  <p class="muted">操作记录只支持导出，不支持导入、批量修改和批量删除。</p>
-  <ListTools list-key="audit-logs" :importable="false" :batchable="false" />
-  <p v-if="error" class="error">{{ error }}</p>
-  <DataTable :rows="filtered" :columns="columns" />
+  <section class="panel">
+    <div class="filters">
+      <input v-model="keyword" placeholder="操作人" />
+      <input v-model="action" placeholder="操作类型" />
+      <input v-model="moduleName" placeholder="模块" />
+      <button class="ghost" @click="load">查询</button>
+    </div>
+    <ListToolbar list="audit-logs" audit-only @done="load" />
+    <p v-if="error" class="error">{{ error }}</p>
+    <table>
+      <thead><tr><th>时间</th><th>操作人</th><th>端</th><th>模块</th><th>操作</th><th>结果</th><th>说明</th><th>创建人</th><th>创建时间</th><th>更新人</th><th>更新时间</th></tr></thead>
+      <tbody>
+        <tr v-for="row in visible" :key="row.id">
+          <td>{{ row.created_at }}</td>
+          <td>{{ row.operator_name }}</td>
+          <td>{{ row.client }}</td>
+          <td>{{ row.module }}</td>
+          <td>{{ row.action }}</td>
+          <td>{{ row.result }}</td>
+          <td>{{ row.message }}</td>
+          <td>{{ row.created_by_name }}</td>
+          <td>{{ row.created_at }}</td>
+          <td>{{ row.updated_by_name }}</td>
+          <td>{{ row.updated_at }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
 </template>
+
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
-import { api } from '../api'
-import DataTable from '../components/DataTable.vue'
-import ListTools from '../components/ListTools.vue'
-import { AUDIT_COLUMNS, inRange, loadAll, matchText } from '../components/table'
-const rows = ref([]); const error = ref('')
-const f = reactive({ operator: '', module: '', action: '', from: '', to: '' })
-const columns = [
-  { key: 'created_at', label: '操作时间', time: true }, { key: 'operator_name', label: '操作人' },
-  { key: 'module', label: '模块' }, { key: 'action', label: '操作' }, { key: 'result', label: '结果' },
-  { key: 'client', label: '客户端' }, { key: 'path', label: '接口' },
-  ...AUDIT_COLUMNS
-]
-const filtered = computed(() => rows.value.filter(r => matchText(r.operator_name, f.operator) && matchText(r.module, f.module) && matchText(r.action, f.action) && inRange(r.created_at, f.from, f.to)))
-onMounted(async () => { try { rows.value = await loadAll(api, '/api/v1/audit-logs') } catch (e) { error.value = e.message } })
+import { computed, onMounted, ref } from 'vue'
+import ListToolbar from '../components/ListToolbar.vue'
+import { includesText, rows } from '../list'
+
+const list = ref([])
+const keyword = ref('')
+const action = ref('')
+const moduleName = ref('')
+const error = ref('')
+const visible = computed(() => list.value.filter(row => includesText(row.operator_name, keyword.value) && includesText(row.action, action.value) && includesText(row.module, moduleName.value)))
+async function load() {
+  try { list.value = await rows('/api/v1/audit-logs') } catch (e) { error.value = e.message }
+}
+onMounted(load)
 </script>

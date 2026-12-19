@@ -1,60 +1,58 @@
 <template>
-  <h2>使用统计</h2>
-  <div class="row">
-    <input type="date" v-model="from" /><span>至</span><input type="date" v-model="to" />
-    <select v-model="client"><option value="">全部终端</option><option value="pc">PC</option><option value="app">APP</option><option value="wecom">企业微信小程序</option></select>
-    <button @click="load">查询</button>
-  </div>
-  <p v-if="error" class="error">{{ error }}</p>
-  <div class="row">
-    <div class="card"><div class="muted">当前在线人数</div><strong>-</strong><div class="muted">未采集在线状态</div></div>
-    <div class="card"><div class="muted">今日使用人数</div><strong>{{ data.today_users ?? '-' }}</strong></div>
-    <div class="card"><div class="muted">近 7 天使用人数</div><strong>{{ data.week_users ?? '-' }}</strong></div>
-    <div class="card"><div class="muted">近 7 天登录次数</div><strong>{{ data.login_count ?? '-' }}</strong></div>
-    <div class="card"><div class="muted">启用账号数</div><strong>-</strong></div>
-  </div>
-  <h3>每日使用人数</h3>
-  <div class="row" style="align-items:flex-end;gap:12px">
-    <div v-for="d in data.daily || []" :key="d.date" style="text-align:center">
-      <div>{{ d.users }}</div>
-      <div :style="{ width: '28px', height: (d.users * 8) + 'px', background: '#2F80ED' }"></div>
-      <div class="muted">{{ d.date.slice(5) }}</div>
+  <section class="panel">
+    <div class="filters">
+      <input v-model="start" type="date" />
+      <input v-model="end" type="date" />
+      <select v-model="client"><option value="">全部终端</option><option value="pc">PC</option><option value="app">APP</option><option value="miniapp">企业微信小程序</option></select>
+      <button class="ghost" @click="load">查询</button>
     </div>
-    <span v-if="!(data.daily || []).length" class="muted">该范围内没有登录记录</span>
-  </div>
-  <h3>按终端统计使用人数</h3>
-  <DataTable :rows="data.clients || []" :columns="clientColumns" />
-  <h3>最近登录与登出</h3>
-  <DataTable :rows="data.records || []" :columns="recordColumns" />
+    <div class="stats">
+      <div class="stat"><div>去重使用人数</div><strong>{{ data.user_count || 0 }}</strong></div>
+      <div class="stat"><div>登录次数</div><strong>{{ data.login_count || 0 }}</strong></div>
+      <div class="stat"><div>启用账号数</div><strong>{{ data.enabled_accounts || 0 }}</strong></div>
+    </div>
+    <ListToolbar list="usage" :selected="selected" :rows="recent" label-key="operator_name" :fields="['result']" @done="load" />
+    <h3>按终端</h3>
+    <p v-for="(count, name) in data.by_client || {}" :key="name">{{ name }}：{{ count }}</p>
+    <h3>每日使用人数</h3>
+    <p v-for="row in data.daily || []" :key="row.date">{{ row.date }}：{{ row.user_count }}</p>
+    <h3>最近登录与登出</h3>
+    <table>
+      <thead><tr><th></th><th>操作人</th><th>动作</th><th>终端</th><th>结果</th><th>时间</th></tr></thead>
+      <tbody>
+        <tr v-for="(row, index) in recent" :key="index">
+          <td><input type="checkbox" :value="row.id" v-model="selected" /></td>
+          <td>{{ row.operator_name }}</td>
+          <td>{{ row.action }}</td>
+          <td>{{ row.client }}</td>
+          <td>{{ row.result }}</td>
+          <td>{{ row.created_at }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <p v-if="error" class="error">{{ error }}</p>
+  </section>
 </template>
+
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
-import DataTable from '../components/DataTable.vue'
-import { AUDIT_COLUMNS } from '../components/table'
-const from = ref(''); const to = ref(''); const client = ref(''); const data = ref({}); const error = ref('')
-const CLIENT = { pc: 'PC', app: 'APP', wecom: '企业微信小程序', unknown: '未记录' }
-const ACTION = { login: '登录', logout: '登出', login_failed: '登录失败' }
-const clientColumns = [
-  { key: 'client', label: '终端', get: r => CLIENT[r.client] || r.client },
-  { key: 'users', label: '使用人数' },
-  { key: 'logins', label: '登录次数' }
-]
-const recordColumns = [
-  { key: 'created_at', label: '时间', time: true },
-  { key: 'operator_name', label: '用户' },
-  { key: 'client', label: '终端', get: r => CLIENT[r.client] || r.client },
-  { key: 'action', label: '动作', get: r => ACTION[r.action] || r.action },
-  { key: 'login_method', label: '方式' },
-  { key: 'result', label: '结果', get: r => r.result === 'failure' ? '失败' : '成功' },
-  ...AUDIT_COLUMNS
-]
+import ListToolbar from '../components/ListToolbar.vue'
+
+const start = ref('')
+const end = ref('')
+const client = ref('')
+const data = ref({})
+const selected = ref([])
+const error = ref('')
+const recent = computed(() => (data.value.recent || []).map((row, index) => ({ ...row, id: index + 1 })))
+
 async function load() {
-  const q = new URLSearchParams()
-  if (from.value) q.set('start_date', from.value)
-  if (to.value) q.set('end_date', to.value)
-  if (client.value) q.set('client', client.value)
-  try { data.value = (await api('/api/v1/usage-stats?' + q)).data } catch (e) { error.value = e.message }
+  const query = new URLSearchParams()
+  if (start.value) query.set('start_date', start.value)
+  if (end.value) query.set('end_date', end.value)
+  if (client.value) query.set('client', client.value)
+  try { data.value = (await api('/api/v1/usage-stats?' + query)).data || {} } catch (e) { error.value = e.message }
 }
 onMounted(load)
 </script>

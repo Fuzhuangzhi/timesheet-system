@@ -1,28 +1,54 @@
 <template>
-  <h2>接口错误日志</h2>
-  <p v-if="error" class="error">{{ error }}</p>
-  <DataTable :rows="rows" :columns="columns">
-    <template #actions="{ row }"><button @click="show(row)">详情</button></template>
-  </DataTable>
-  <div v-if="detail" class="drawer">
-    <button @click="detail = null">关闭</button>
-    <h3>错误详情</h3>
-    <p>{{ detail.method }} {{ detail.path }} {{ detail.status_code }}</p>
-    <p>{{ detail.message }}</p>
-    <pre style="white-space:pre-wrap">{{ detail.stack }}</pre>
-  </div>
+  <section class="panel">
+    <p class="muted">实时刷新中。新错误会自动出现。</p>
+    <div class="filters">
+      <input v-model="keyword" placeholder="接口" />
+      <input v-model="statusCode" placeholder="状态码" />
+      <button class="ghost" @click="load">查询</button>
+    </div>
+    <ListToolbar list="error-logs" :selected="selected" :rows="visible" label-key="path" :fields="['message']" @done="load" />
+    <p v-if="error" class="error">{{ error }}</p>
+    <table>
+      <thead><tr><th></th><th>时间</th><th>接口</th><th>状态码</th><th>错误信息</th><th>请求编号</th></tr></thead>
+      <tbody>
+        <tr v-for="row in visible" :key="row.id" @click="open(row.id)">
+          <td><input type="checkbox" :value="row.id" v-model="selected" @click.stop /></td>
+          <td>{{ row.created_at }}</td>
+          <td>{{ row.method }} {{ row.path }}</td>
+          <td>{{ row.status_code }}</td>
+          <td>{{ row.message }}</td>
+          <td>{{ row.request_id }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <div v-if="detail" class="drawer">
+      <h3>错误详情</h3>
+      <p>{{ detail.method }} {{ detail.path }}</p>
+      <p>参数：{{ detail.params }}</p>
+      <pre>{{ detail.stack }}</pre>
+      <button class="ghost" @click="detail = null">关闭</button>
+    </div>
+  </section>
 </template>
+
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
-import DataTable from '../components/DataTable.vue'
-import { AUDIT_COLUMNS } from '../components/table'
-const rows = ref([]); const error = ref(''); const detail = ref(null)
-const columns = [
-  { key: 'created_at', label: '时间', time: true }, { key: 'method', label: '方法' }, { key: 'path', label: '接口' },
-  { key: 'status_code', label: '状态码' }, { key: 'message', label: '错误信息' }, { key: 'request_id', label: '请求编号' },
-  ...AUDIT_COLUMNS
-]
-async function show(row) { try { detail.value = (await api('/api/v1/error-logs/' + row.id)).data } catch (e) { error.value = e.message } }
-onMounted(async () => { try { rows.value = (await api('/api/v1/error-logs')).data } catch (e) { error.value = e.message } })
+import ListToolbar from '../components/ListToolbar.vue'
+import { includesText } from '../list'
+
+const list = ref([])
+const selected = ref([])
+const keyword = ref('')
+const statusCode = ref('')
+const detail = ref(null)
+const error = ref('')
+let timer
+const visible = computed(() => list.value.filter(row => includesText(row.path, keyword.value) && (!statusCode.value || String(row.status_code) === statusCode.value)))
+async function load() {
+  try { list.value = (await api('/api/v1/error-logs')).data || [] } catch (e) { error.value = e.message }
+}
+async function open(id) { detail.value = (await api('/api/v1/error-logs/' + id)).data }
+onMounted(() => { load(); timer = setInterval(load, 5000) })
+onUnmounted(() => clearInterval(timer))
 </script>

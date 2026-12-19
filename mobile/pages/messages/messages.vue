@@ -1,33 +1,34 @@
 <template>
   <view class="page">
-    <view v-for="m in rows" :key="m.id" class="card" @click="read(m)">
-      <text class="strong">{{ m.title }}</text>
-      <text>{{ m.content }}</text>
-      <text class="muted">{{ fmt(m.created_at) }} {{ m.read_at ? '已读' : '未读' }}</text>
+    <view v-for="item in rows" :key="item.id" class="card">
+      <text>{{ item.title }}</text>
+      <text>{{ item.content }}</text>
+      <text class="muted">{{ item.created_at }} {{ item.read_at ? '已读' : '未读' }}</text>
+      <text class="muted">站内消息。外部渠道如已开启，当前仍为本地模拟发送。</text>
+      <button v-if="!item.read_at" @click="read(item.id)">标为已读</button>
     </view>
-    <text v-if="!rows.length" class="muted">暂无消息</text>
-    <text class="error">{{ error }}</text>
   </view>
 </template>
+
 <script>
-import { request } from '../../common/api.js'
+import { request, requireLogin } from '../../common/api.js'
 export default {
-  data() { return { rows: [], error: '' } },
-  onShow() { this.load() },
+  data() { return { rows: [] } },
+  async onShow() {
+    requireLogin()
+    this.rows = (await request('/api/v1/notifications')).data || []
+  },
   methods: {
-    fmt(v) { return v ? String(v).replace('T', ' ').slice(0, 19) : '' },
-    async load() { try { this.rows = (await request('/api/v1/notifications')).data || [] } catch (e) { this.error = e.message } },
-    async read(m) {
-      if (m.read_at) return
-      try { await request('/api/v1/notifications/' + m.id + '/read', 'POST', {}); await this.load() } catch (e) { this.error = e.message }
+    async read(id) {
+      await request('/api/v1/notifications/' + id + '/read', 'POST', {})
+      this.onShow()
     }
   }
 }
 </script>
+
 <style>
-.page { padding: 24px; display: flex; flex-direction: column; gap: 12px; }
-.card { background: #fff; padding: 12px; border-radius: 8px; display: flex; flex-direction: column; gap: 4px; }
-.strong { font-weight: bold; }
-.muted { color: #64748b; }
-.error { color: #b42318; }
+.page { padding: 16px; }
+.card { background: #fff; padding: 12px; margin-bottom: 12px; }
+.muted { color: #667085; display: block; }
 </style>

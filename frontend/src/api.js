@@ -1,21 +1,16 @@
 const TOKEN = 'token'
 
 export function token() {
-  return localStorage.getItem(TOKEN) || sessionStorage.getItem(TOKEN)
+  return localStorage.getItem(TOKEN)
 }
 
-export function setSession(data, remember = true) {
-  localStorage.removeItem(TOKEN)
-  sessionStorage.removeItem(TOKEN)
-  ;(remember ? localStorage : sessionStorage).setItem(TOKEN, data.token)
-  const person = { ...(data.user || data.admin || {}) }
-  person.platform_admin = !data.user && !!data.admin
-  localStorage.setItem('user', JSON.stringify(person))
+export function setSession(data) {
+  localStorage.setItem(TOKEN, data.token)
+  localStorage.setItem('user', JSON.stringify(data.user || data.admin || {}))
 }
 
 export function clearSession() {
   localStorage.removeItem(TOKEN)
-  sessionStorage.removeItem(TOKEN)
   localStorage.removeItem('user')
 }
 

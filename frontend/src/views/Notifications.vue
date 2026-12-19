@@ -1,54 +1,84 @@
 <template>
-  <h2>通知设置</h2>
-  <div class="tabs">
-    <button :class="{ active: tab === 'channels' }" @click="tab = 'channels'">渠道</button>
-    <button :class="{ active: tab === 'deliveries' }" @click="tab = 'deliveries'">发送记录</button>
-    <button :class="{ active: tab === 'mine' }" @click="tab = 'mine'">我的消息</button>
-  </div>
-  <p v-if="error" class="error">{{ error }}</p>
-  <DataTable v-if="tab === 'channels'" :rows="channels" :columns="channelColumns">
-    <template #actions="{ row }"><button @click="toggle(row)">{{ row.enabled ? '停用' : '启用' }}</button></template>
-  </DataTable>
-  <DataTable v-else-if="tab === 'deliveries'" :rows="deliveries" :columns="deliveryColumns">
-    <template #actions="{ row }"><button v-if="row.status === 'failed'" @click="retry(row)">重试</button></template>
-  </DataTable>
-  <DataTable v-else :rows="messages" :columns="messageColumns">
-    <template #actions="{ row }"><button v-if="!row.read_at" @click="read(row)">标为已读</button></template>
-  </DataTable>
+  <section class="panel">
+    <div class="tabs">
+      <button :class="{ active: tab === 'channels' }" @click="tab = 'channels'">渠道与事件</button>
+      <button :class="{ active: tab === 'deliveries' }" @click="tab = 'deliveries'">发送记录</button>
+      <button :class="{ active: tab === 'mine' }" @click="tab = 'mine'">我的通知偏好</button>
+    </div>
+    <div v-if="tab === 'channels'">
+      <table>
+        <thead><tr><th>渠道</th><th>状态</th><th>实现</th><th>说明</th><th></th></tr></thead>
+        <tbody>
+          <tr v-for="row in channels" :key="row.id">
+            <td>{{ channelText(row.channel) }}</td>
+            <td>{{ row.enabled ? '开启' : '关闭' }}</td>
+            <td>{{ row.driver === 'local' ? '本地模拟' : row.driver }}</td>
+            <td>{{ row.note }}</td>
+            <td><button class="ghost" @click="toggle(row)">{{ row.enabled ? '关闭' : '开启' }}</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="muted">邮件、企业微信、飞书、钉钉和群机器人当前为本地模拟，未连接真实通道。配置客户密钥前不会假装发送成功。</p>
+      <h3>事件</h3>
+      <p>待审批、审批通过、审批驳回、审批超时、审批被转交、每日未申报提醒、接口错误或系统资源告警。接收人按审批和权限规则确定。</p>
+    </div>
+    <div v-else-if="tab === 'deliveries'">
+      <ListToolbar list="notification-deliveries" :selected="selected" :rows="deliveries" label-key="channel" :fields="['status']" @done="load" />
+      <table>
+        <thead><tr><th></th><th>渠道</th><th>结果</th><th>失败原因</th><th>时间</th><th></th></tr></thead>
+        <tbody>
+          <tr v-for="row in deliveries" :key="row.id">
+            <td><input type="checkbox" :value="row.id" v-model="selected" /></td>
+            <td>{{ channelText(row.channel) }}</td>
+            <td>{{ row.status }}</td>
+            <td>{{ row.error_message }}</td>
+            <td>{{ row.sent_at }}</td>
+            <td><button v-if="row.status === 'failed'" class="ghost" @click="retry(row.id)">手动重试</button></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-else>
+      <label v-for="row in prefs" :key="row.channel">
+        <input type="checkbox" :checked="row.enabled" :disabled="row.locked" @change="row.enabled = $event.target.checked" />
+        {{ channelText(row.channel) }} <span v-if="row.locked" class="muted">不可选</span>
+      </label>
+      <button class="primary" @click="savePrefs">保存偏好</button>
+    </div>
+    <p v-if="error" class="error">{{ error }}</p>
+  </section>
 </template>
+
 <script setup>
 import { onMounted, ref } from 'vue'
 import { api } from '../api'
-import DataTable from '../components/DataTable.vue'
-import { AUDIT_COLUMNS } from '../components/table'
-const tab = ref('channels'); const channels = ref([]); const deliveries = ref([]); const messages = ref([]); const error = ref('')
-const CHANNEL = { in_app: '站内', email: '邮件', wecom: '企业微信', feishu: '飞书', dingtalk: '钉钉', robot: '机器人' }
-const channelColumns = [
-  { key: 'channel', label: '渠道', get: r => CHANNEL[r.channel] || r.channel },
-  { key: 'enabled', label: '启用', get: r => r.enabled ? '是' : '否' },
-  { key: 'driver', label: '驱动' }, { key: 'note', label: '说明' },
-  ...AUDIT_COLUMNS
-]
-const deliveryColumns = [
-  { key: 'channel', label: '渠道', get: r => CHANNEL[r.channel] || r.channel }, { key: 'status', label: '状态' },
-  { key: 'error_message', label: '失败原因' }, { key: 'sent_at', label: '发送时间', time: true },
-  ...AUDIT_COLUMNS
-]
-const messageColumns = [{ key: 'title', label: '标题' }, { key: 'content', label: '内容' }, { key: 'created_at', label: '时间', time: true }, { key: 'read_at', label: '已读时间', time: true }]
+import ListToolbar from '../components/ListToolbar.vue'
+
+const tab = ref('channels')
+const channels = ref([])
+const deliveries = ref([])
+const prefs = ref([])
+const selected = ref([])
+const error = ref('')
+function channelText(value) {
+  return ({ in_app: '站内消息', email: '邮件', wecom: '企业微信', feishu: '飞书', dingtalk: '钉钉', robot: '群机器人' })[value] || value
+}
 async function load() {
   error.value = ''
-  try { channels.value = (await api('/api/v1/notification-channels')).data } catch (e) { error.value = e.message }
-  try { deliveries.value = (await api('/api/v1/notification-deliveries')).data } catch {}
-  try { messages.value = (await api('/api/v1/notifications')).data } catch {}
+  try {
+    channels.value = (await api('/api/v1/notification-channels')).data || []
+    deliveries.value = (await api('/api/v1/notification-deliveries')).data || []
+    prefs.value = (await api('/api/v1/me/notification-preferences')).data || []
+  } catch (e) { error.value = e.message }
 }
 async function toggle(row) {
   try { await api('/api/v1/notification-channels/' + row.id, { method: 'PUT', body: JSON.stringify({ enabled: !row.enabled }) }); await load() } catch (e) { error.value = e.message }
 }
-async function retry(row) {
-  try { await api('/api/v1/notification-deliveries/' + row.id + '/retry', { method: 'POST' }); await load() } catch (e) { error.value = e.message }
+async function retry(id) {
+  try { await api('/api/v1/notification-deliveries/' + id + '/retry', { method: 'POST' }); await load() } catch (e) { error.value = e.message }
 }
-async function read(row) {
-  try { await api('/api/v1/notifications/' + row.id + '/read', { method: 'POST' }); await load() } catch (e) { error.value = e.message }
+async function savePrefs() {
+  try { prefs.value = (await api('/api/v1/me/notification-preferences', { method: 'PUT', body: JSON.stringify(prefs.value) })).data } catch (e) { error.value = e.message }
 }
 onMounted(load)
 </script>

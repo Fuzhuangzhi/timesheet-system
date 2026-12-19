@@ -106,6 +106,21 @@ public class SeedService implements ApplicationRunner {
             seedTenant("demo", "演示租户", true);
             seedTenant("other", "另一租户", false);
         }
+        for (Role role : roles.findAll()) {
+            if (!"technician".equals(role.getCode())) continue;
+            List<String> permissions = new java.util.ArrayList<>(Jsons.strings(role.getPermissions()));
+            if (!permissions.contains("stats.view")) {
+                permissions.add("stats.view");
+                role.setPermissions(Jsons.write(permissions));
+                roles.save(role);
+            }
+        }
+        for (AppUser user : users.findAll()) {
+            if ("admin".equals(user.getLoginName()) && (user.getWecomUserid() == null || user.getWecomUserid().isBlank())) {
+                user.setWecomUserid("wecom-admin");
+                users.save(user);
+            }
+        }
     }
 
     public Tenant seedTenant(String code, String name, boolean demoPeople) {
@@ -124,13 +139,15 @@ public class SeedService implements ApplicationRunner {
                 List.of("todo.view", "timesheet.fill", "timesheet.view", "approval.handle", "approval.batch", "stats.view", "export"),
                 List.of("todos", "timesheets", "my-timesheets", "approvals", "statistics"));
         Role techRole = role(tenant.getId(), "technician", "技术人员", "self",
-                List.of("todo.view", "timesheet.fill", "timesheet.view", "export"),
+                List.of("todo.view", "timesheet.fill", "timesheet.view", "stats.view", "export"),
                 List.of("todos", "timesheets", "my-timesheets", "statistics"));
         role(tenant.getId(), "management", "管理层", "all",
                 List.of("todo.view", "stats.view", "report.view", "dashboard.view", "export"),
                 List.of("statistics", "reports", "dashboards"));
 
         AppUser admin = user(tenant.getId(), "admin", "系统管理员", "管理员", root.getId(), "13800000001", "wx-admin-" + code);
+        admin.setWecomUserid("wecom-admin");
+        users.save(admin);
         link(tenant.getId(), admin.getId(), adminRole.getId());
         if (demoPeople) {
             AppUser head = user(tenant.getId(), "liujingli", "刘经理", "刘经理", root.getId(), "13800000002", null);

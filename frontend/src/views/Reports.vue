@@ -1,77 +1,167 @@
 <template>
-  <h2>报表中心</h2>
-  <div class="row"><button class="primary" @click="open()">新建报表</button></div>
-  <p v-if="error" class="error">{{ error }}</p>
-  <DataTable :rows="rows" :columns="columns">
-    <template #actions="{ row }">
-      <button @click="view(row)">查看</button>
-      <button @click="open(row)">配置</button>
-    </template>
-  </DataTable>
-  <div v-if="data" class="card">
-    <h3>{{ data.report?.name }}</h3>
-    <div v-if="data.report?.display_type === 'bar' || data.report?.display_type === 'line'" class="chart">
-      <div v-for="row in data.rows || []" :key="row.name" class="bar-row">
-        <span>{{ row.name }}</span>
-        <i :style="{ width: barWidth(row) }"></i>
-        <b>{{ row.hours ?? row.total_hours ?? 0 }}</b>
+  <section class="panel split">
+    <div>
+      <button class="primary" @click="create">新建报表</button>
+      <ListToolbar list="reports" :selected="selected" :rows="reports" label-key="name" :fields="['name']" @done="load" />
+      <div class="side-list">
+        <button v-for="item in reports" :key="item.id" :class="{ active: current?.id === item.id }" @click="open(item)">
+          <input type="checkbox" :value="item.id" v-model="selected" @click.stop />
+          {{ item.name }}
+          <div class="muted">{{ item.created_by_name }} {{ item.created_at }}</div>
+          <div class="muted">{{ item.updated_by_name }} {{ item.updated_at }}</div>
+        </button>
       </div>
     </div>
-    <DataTable v-else :rows="data.rows || []" :columns="dataColumns" />
-  </div>
-  <div v-if="form" class="dialog-mask" @click.self="form = null">
-    <div class="card">
-      <h3>{{ form.id ? '配置报表' : '新建报表' }}</h3>
-      <div class="field"><label>报表名称 *</label><input v-model="form.name" /></div>
-      <div class="field"><label>统计维度</label>
-        <select v-model="form.dimension"><option value="user">按人员</option><option value="project">按项目</option></select>
+    <div v-if="current">
+      <label>方案名称</label><input v-model="current.name" />
+      <label>统计口径</label>
+      <select v-model="current.metric_scope"><option value="approved">仅已通过</option><option value="pending">含审批中</option><option value="all">全部提交</option></select>
+      <label>统计维度</label>
+      <select v-model="dimension">
+        <option value="user">人员</option>
+        <option value="project">项目</option>
+        <option value="department">部门</option>
+        <option value="date">日期</option>
+      </select>
+      <label>展示方式</label>
+      <select v-model="current.display_type">
+        <option value="table">表格</option>
+        <option value="bar">柱状图</option>
+        <option value="line">折线图</option>
+        <option value="pie">饼图</option>
+        <option value="chart_table">图表加表格</option>
+      </select>
+      <label>开始日期</label><input v-model="filters.start_date" type="date" />
+      <label>结束日期</label><input v-model="filters.end_date" type="date" />
+      <label>审批状态</label>
+      <select v-model="filters.status"><option value="">全部</option><option value="approved">已通过</option><option value="pending">审批中</option><option value="rejected">已驳回</option><option value="draft">草稿</option></select>
+      <h3>显示字段</h3>
+      <div v-for="(field, index) in fields" :key="field" class="row">
+        <span>{{ field }}</span>
+        <button class="ghost" @click="moveField(index, -1)">上移</button>
+        <button class="ghost" @click="fields.splice(index, 1)">移除</button>
       </div>
-      <div class="field"><label>展示方式</label>
-        <select v-model="form.display_type"><option value="table">表格</option><option value="bar">柱状图</option><option value="line">折线图</option></select>
+      <label v-for="field in fieldOptions" :key="field"><input type="checkbox" :checked="fields.includes(field)" @change="toggleField(field, $event.target.checked)" /> {{ field }}</label>
+      <div class="row">
+        <button class="primary" @click="save">保存方案</button>
+        <button class="ghost" @click="preview">预览</button>
+        <button class="ghost" @click="exportRows">导出结果</button>
       </div>
-      <div class="field"><label>共享范围</label>
-        <select v-model="form.share_scope"><option value="private">仅本人</option><option value="tenant">本租户</option></select>
+      <p v-if="error" class="error">{{ error }}</p>
+      <div v-if="showChart" class="bars">
+        <div v-for="row in previewRows" :key="row.key" class="bar-item">
+          <span :style="{ height: barHeight(row.hours) }" :title="row.label + ' ' + row.hours"></span>
+          <small>{{ row.label }} {{ row.hours }}</small>
+        </div>
       </div>
-      <p v-if="formError" class="error">{{ formError }}</p>
-      <div class="row"><button class="primary" @click="save">保存</button><button @click="form = null">取消</button></div>
+      <table v-if="showTable">
+        <thead><tr><th>对象</th><th v-for="field in fields" :key="field">{{ field }}</th></tr></thead>
+        <tbody>
+          <tr v-for="row in previewRows" :key="row.key">
+            <td>{{ row.label }}</td>
+            <td v-for="field in fields" :key="field">{{ cell(row, field) }}</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
-  </div>
+  </section>
 </template>
+
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
-import DataTable from '../components/DataTable.vue'
-import { AUDIT_COLUMNS } from '../components/table'
-const rows = ref([]); const error = ref(''); const form = ref(null); const formError = ref(''); const data = ref(null)
-const columns = [
-  { key: 'name', label: '报表名称' }, { key: 'metric_scope', label: '统计口径' },
-  { key: 'display_type', label: '展示方式' }, { key: 'share_scope', label: '共享范围' }, ...AUDIT_COLUMNS
-]
-const dataColumns = computed(() => Object.keys((data.value?.rows || [])[0] || { name: '', hours: '' }).map(k => ({ key: k, label: k })))
-async function load() { try { rows.value = (await api('/api/v1/reports')).data } catch (e) { error.value = e.message } }
-function open(row) {
-  formError.value = ''
-  form.value = row ? { id: row.id, name: row.name, dimension: 'user', display_type: row.display_type || 'table', share_scope: row.share_scope || 'private' } : { id: null, name: '', dimension: 'user', display_type: 'table', share_scope: 'private' }
+import ListToolbar from '../components/ListToolbar.vue'
+
+const reports = ref([])
+const current = ref(null)
+const selected = ref([])
+const previewRows = ref([])
+const dimension = ref('project')
+const fields = ref(['已通过工时', '审批中工时'])
+const fieldOptions = ['人数', '已通过工时', '人均工时', '审批中工时', '被驳回数']
+const filters = reactive({ start_date: '', end_date: '', status: '' })
+const error = ref('')
+const showChart = computed(() => current.value && current.value.display_type !== 'table')
+const showTable = computed(() => !current.value || current.value.display_type === 'table' || current.value.display_type === 'chart_table')
+
+async function load() { reports.value = (await api('/api/v1/reports')).data || [] }
+function create() {
+  current.value = { name: '新报表', metric_scope: 'approved', display_type: 'table', share_scope: 'private' }
+  previewRows.value = []
+}
+async function open(item) {
+  current.value = { ...item }
+  dimension.value = (item.dimensions && item.dimensions[0]) || 'project'
+  fields.value = item.fields && item.fields.length ? [...item.fields] : ['已通过工时']
+  Object.assign(filters, { start_date: '', end_date: '', status: '', ...(item.filters || {}) })
+  await preview()
+}
+function toggleField(field, checked) {
+  if (checked && !fields.value.includes(field)) fields.value.push(field)
+  if (!checked) fields.value = fields.value.filter(item => item !== field)
+}
+function moveField(index, delta) {
+  const target = index + delta
+  if (target < 0 || target >= fields.value.length) return
+  const [field] = fields.value.splice(index, 1)
+  fields.value.splice(target, 0, field)
+}
+function payload() {
+  const clean = {}
+  if (filters.start_date) clean.start_date = filters.start_date
+  if (filters.end_date) clean.end_date = filters.end_date
+  if (filters.status) clean.status = filters.status
+  return { ...current.value, dimensions: [dimension.value], fields: fields.value, filters: clean }
 }
 async function save() {
-  formError.value = ''
-  if (!form.value.name.trim()) { formError.value = '报表名称必填'; return }
-  const body = { name: form.value.name, dimensions: [form.value.dimension], display_type: form.value.display_type, share_scope: form.value.share_scope, metric_scope: 'approved' }
-  try { await api(form.value.id ? '/api/v1/reports/' + form.value.id : '/api/v1/reports', { method: form.value.id ? 'PUT' : 'POST', body: JSON.stringify(body) }); form.value = null; await load() } catch (e) { formError.value = e.message }
+  error.value = ''
+  try {
+    if (current.value.id) await api('/api/v1/reports/' + current.value.id, { method: 'PUT', body: JSON.stringify(payload()) })
+    else {
+      const body = await api('/api/v1/reports', { method: 'POST', body: JSON.stringify(payload()) })
+      current.value.id = body.data.id
+    }
+    await load()
+    await preview()
+  } catch (e) { error.value = e.message }
 }
-function barWidth(row) {
-  const values = (data.value?.rows || []).map(r => Number(r.hours ?? r.total_hours ?? 0))
-  const max = Math.max(1, ...values)
-  return Math.round(Number(row.hours ?? row.total_hours ?? 0) / max * 100) + '%'
+async function preview() {
+  error.value = ''
+  try {
+    if (!current.value?.id) {
+      const path = dimension.value === 'user' ? 'by-user' : dimension.value === 'department' ? 'by-department' : dimension.value === 'date' ? 'by-date' : 'by-project'
+      const metric = current.value.metric_scope || 'approved'
+      const query = new URLSearchParams({ metric_scope: metric, include_pending: String(metric !== 'approved') })
+      if (filters.start_date) query.set('start_date', filters.start_date)
+      if (filters.end_date) query.set('end_date', filters.end_date)
+      if (filters.status) query.set('status', filters.status)
+      previewRows.value = (await api('/api/v1/statistics/' + path + '?' + query)).data || []
+      return
+    }
+    previewRows.value = (await api('/api/v1/reports/' + current.value.id + '/data')).data.rows || []
+  } catch (e) { error.value = e.message }
 }
-async function view(row) {
-  try { data.value = (await api('/api/v1/reports/' + row.id + '/data')).data } catch (e) { error.value = e.message }
+function cell(row, field) {
+  if (field === '已通过工时') return row.approved_hours
+  if (field === '审批中工时') return row.pending_hours
+  if (field === '人均工时' || field === '人数') return row.hours
+  return row.hours
 }
-onMounted(load)
+function exportRows() {
+  const header = ['对象', ...fields.value]
+  const lines = [header.join(',')]
+  for (const row of previewRows.value) lines.push([row.label, ...fields.value.map(field => cell(row, field))].join(','))
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = (current.value?.name || 'report') + '.csv'
+  a.click()
+  URL.revokeObjectURL(url)
+}
+function barHeight(hours) {
+  const max = Math.max(...previewRows.value.map(row => Number(row.hours) || 0), 1)
+  return Math.max(8, (Number(hours) || 0) / max * 160) + 'px'
+}
+onMounted(() => load().catch(e => { error.value = e.message }))
 </script>
-
-<style scoped>
-.chart { display: grid; gap: 8px; }
-.bar-row { display: grid; grid-template-columns: 140px 1fr 60px; gap: 8px; align-items: center; }
-.bar-row i { display: block; height: 14px; background: #2563eb; border-radius: 4px; }
-</style>

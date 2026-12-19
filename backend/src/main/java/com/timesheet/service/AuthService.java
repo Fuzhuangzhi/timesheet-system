@@ -63,7 +63,7 @@ public class AuthService {
         return tenant;
     }
 
-    @Transactional(noRollbackFor = ApiException.class)
+    @Transactional
     public Map<String, Object> loginPassword(String tenantCode, String loginName, String password, String client) {
         Tenant tenant = requireTenant(tenantCode);
         TenantContext.set(tenant.getId(), null, client, TenantContext.requestId());
@@ -126,6 +126,8 @@ public class AuthService {
     @Transactional
     public Map<String, Object> sendSms(String tenantCode, String phone, String purpose) {
         Tenant tenant = requireTenant(tenantCode);
+        boolean bound = users.findAll().stream().anyMatch(user -> tenant.getId().equals(user.getTenantId()) && phone.equals(user.getPhone()));
+        if (!bound) throw new ApiException("LOGIN_NOT_BOUND", "该手机号尚未绑定账号，请联系系统管理员", 403);
         boolean tooSoon = smsCodes.findAll().stream().anyMatch(code ->
                 tenant.getId().equals(code.getTenantId()) && phone.equals(code.getPhone())
                         && purpose.equals(code.getPurpose()) && code.getExpiresAt() != null

@@ -1,108 +1,137 @@
 <template>
-  <h2>项目管理</h2>
-  <div class="row">
-    <input v-model="f.keyword" placeholder="项目名称或编号" />
-    <select v-model="f.status"><option value="">全部状态</option><option value="active">进行中</option><option value="closed">已关闭</option></select>
-    <input v-model="f.manager" placeholder="项目负责人" />
-    <input v-model="f.created_by" placeholder="创建人" />
-    <button class="primary" @click="open()">新建项目</button>
-  </div>
-  <p class="muted">查询条件为产品侧建议，不是 George 逐项确认的。</p>
-  <ListTools list-key="projects" :selected="selected" :batch-fields="[{ key: 'name', label: '项目名称' }, { key: 'status', label: '状态', options: [{ value: 'active', label: '进行中' }, { value: 'closed', label: '已关闭' }] }]" @changed="load" />
-  <p v-if="error" class="error">{{ error }}</p>
-  <DataTable :rows="filtered" :columns="columns" selectable v-model="selected">
-    <template #cell-status="{ row }">{{ row.status === 'closed' ? '已关闭' : '进行中' }}</template>
-    <template #actions="{ row }">
-      <button @click="open(row)">编辑</button>
-      <button @click="members(row)">成员</button>
-      <button v-if="row.status !== 'closed'" @click="act(row, 'close')">关闭</button>
-      <button v-else @click="act(row, 'reopen')">重新开启</button>
-    </template>
-  </DataTable>
-  <div v-if="form" class="dialog-mask" @click.self="form = null">
-    <div class="card" style="width:min(560px,96vw)">
+  <section class="panel">
+    <div class="filters">
+      <input v-model="keyword" placeholder="名称或编号" />
+      <select v-model="departmentId"><option value="">全部部门</option><option v-for="item in departments" :key="item.id" :value="item.id">{{ item.name }}</option></select>
+      <select v-model="status"><option value="">全部状态</option><option value="active">进行中</option><option value="closed">已关闭</option></select>
+      <button class="primary" @click="openCreate">新建项目</button>
+    </div>
+    <ListToolbar list="projects" :selected="selected" :rows="visible" label-key="name" :fields="['name', 'status']" @done="load" />
+    <p v-if="error" class="error">{{ error }}</p>
+    <table>
+      <thead><tr><th></th><th>项目编号</th><th>项目名称</th><th>所属部门</th><th>项目负责人</th><th>开始时间</th><th>结束时间</th><th>成员数</th><th>状态</th><th>创建人</th><th>创建时间</th><th>更新人</th><th>更新时间</th><th></th></tr></thead>
+      <tbody>
+        <tr v-for="row in visible" :key="row.id">
+          <td><input type="checkbox" :value="row.id" v-model="selected" /></td>
+          <td>{{ row.code }}</td>
+          <td>{{ row.name }}</td>
+          <td>{{ row.department_name }}</td>
+          <td>{{ (row.managers || []).map(item => item.display).join('、') }}</td>
+          <td>{{ row.start_date }}</td>
+          <td>{{ row.end_date }}</td>
+          <td>{{ row.member_count }}</td>
+          <td><span class="tag" :class="statusTag(row.status)">{{ statusText(row.status) }}</span></td>
+          <td>{{ row.created_by_name }}</td>
+          <td>{{ row.created_at }}</td>
+          <td>{{ row.updated_by_name }}</td>
+          <td>{{ row.updated_at }}</td>
+          <td>
+            <button class="ghost" @click="openEdit(row)">{{ row.status === 'closed' ? '查看' : '编辑' }}</button>
+            <button v-if="row.status === 'active'" class="ghost" @click="close(row)">关闭</button>
+            <button v-else class="ghost" @click="reopen(row)">重新开启</button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div v-if="drawer" class="mask" @click="drawer = false"></div>
+    <div v-if="drawer" class="drawer">
       <h3>{{ form.id ? '编辑项目' : '新建项目' }}</h3>
-      <div class="field"><label>项目编号</label><input :value="form.code || '保存后由系统自动生成'" disabled /></div>
-      <div class="field"><label>项目名称 *</label><input v-model="form.name" /></div>
-      <div class="field"><label>所属部门</label>
-        <select v-model="form.department_id"><option value="">不指定</option><option v-for="d in departments" :key="d.id" :value="d.id">{{ d.name }}</option></select>
-      </div>
-      <div class="field"><label>项目负责人（可多选，显示昵称 / 登录账号）</label>
-        <div class="checks"><label v-for="u in users" :key="u.id"><input type="checkbox" :value="u.id" v-model="form.manager_ids" /> {{ display(u) }}</label></div>
-      </div>
+      <label>项目编号</label>
+      <input :value="form.code || '保存后由系统自动生成'" disabled />
+      <p class="muted">项目编号由系统自动生成并保证唯一，不能手工填写或修改。</p>
+      <label>项目名称</label><input v-model="form.name" :disabled="readonly" />
+      <label>所属部门</label>
+      <select v-model="form.department_id" :disabled="readonly">
+        <option v-for="item in departments" :key="item.id" :value="item.id">{{ item.name }}</option>
+      </select>
+      <label>项目负责人</label>
+      <select multiple v-model="form.manager_ids" :disabled="readonly">
+        <option v-for="item in users" :key="item.id" :value="item.id">{{ item.display }}</option>
+      </select>
+      <p>{{ selectedManagers }}</p>
+      <label>项目成员</label>
+      <select multiple v-model="form.member_ids" :disabled="readonly">
+        <option v-for="item in users" :key="item.id" :value="item.id">{{ item.display }}</option>
+      </select>
+      <label>开始时间</label><input v-model="form.start_date" type="date" :disabled="readonly" />
+      <label>结束时间</label><input v-model="form.end_date" type="date" :disabled="readonly" />
+      <p v-if="formError" class="error">{{ formError }}</p>
       <div class="row">
-        <div class="field"><label>开始时间</label><input type="date" v-model="form.start_date" /></div>
-        <div class="field"><label>结束时间</label><input type="date" v-model="form.end_date" /></div>
+        <button v-if="!readonly" class="primary" @click="save">保存</button>
+        <button class="ghost" @click="drawer = false">关闭</button>
       </div>
-      <p v-if="formError" class="error">{{ formError }}</p>
-      <div class="row"><button class="primary" @click="save">保存</button><button @click="form = null">取消</button></div>
     </div>
-  </div>
-  <div v-if="memberForm" class="dialog-mask" @click.self="memberForm = null">
-    <div class="card" style="width:min(560px,96vw)">
-      <h3>项目成员：{{ memberForm.name }}</h3>
-      <div class="checks"><label v-for="u in users" :key="u.id"><input type="checkbox" :value="u.id" v-model="memberForm.member_ids" /> {{ display(u) }}</label></div>
-      <p v-if="formError" class="error">{{ formError }}</p>
-      <div class="row"><button class="primary" @click="saveMembers">保存</button><button @click="memberForm = null">取消</button></div>
-    </div>
-  </div>
+  </section>
 </template>
+
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
-import DataTable from '../components/DataTable.vue'
-import ListTools from '../components/ListTools.vue'
-import { AUDIT_COLUMNS, loadAll, matchText } from '../components/table'
-const rows = ref([]); const selected = ref([]); const users = ref([]); const departments = ref([])
-const error = ref(''); const form = ref(null); const formError = ref(''); const memberForm = ref(null)
-const f = reactive({ keyword: '', status: '', manager: '', created_by: '' })
-const display = u => (u.nickname || u.name) + ' / ' + u.login_name
-const names = list => (list || []).map(u => u.display || ((u.nickname || u.name) + ' / ' + u.login_name)).join('、')
-const columns = [
-  { key: 'code', label: '项目编号' },
-  { key: 'name', label: '项目名称' },
-  { key: 'department_name', label: '所属部门' },
-  { key: 'managers', label: '项目负责人', get: r => names(r.managers) },
-  { key: 'member_count', label: '成员数' },
-  { key: 'start_date', label: '开始时间' },
-  { key: 'end_date', label: '结束时间' },
-  { key: 'status', label: '状态' },
-  ...AUDIT_COLUMNS
-]
-const filtered = computed(() => rows.value.filter(r =>
-  (matchText(r.name, f.keyword) || matchText(r.code, f.keyword)) && (!f.status || r.status === f.status) &&
-  matchText(names(r.managers), f.manager) && matchText(r.created_by_name, f.created_by)))
+import ListToolbar from '../components/ListToolbar.vue'
+import { includesText, rows } from '../list'
+import { statusTag, statusText } from '../session'
+
+const list = ref([])
+const departments = ref([])
+const users = ref([])
+const selected = ref([])
+const keyword = ref('')
+const departmentId = ref('')
+const status = ref('')
+const error = ref('')
+const formError = ref('')
+const drawer = ref(false)
+const form = reactive({ id: null, code: '', name: '', department_id: '', manager_ids: [], member_ids: [], start_date: '', end_date: '', status: 'active' })
+const readonly = computed(() => form.status === 'closed')
+const visible = computed(() => list.value.filter(row => {
+  if (status.value && row.status !== status.value) return false
+  if (departmentId.value && String(row.department_id) !== String(departmentId.value)) return false
+  return includesText(row.name + row.code, keyword.value)
+}))
+const selectedManagers = computed(() => users.value.filter(item => form.manager_ids.map(String).includes(String(item.id))).map(item => item.display).join('、'))
+
 async function load() {
-  error.value = ''; selected.value = []
-  try { rows.value = await loadAll(api, '/api/v1/projects') } catch (e) { error.value = e.message }
+  error.value = ''
+  try {
+    list.value = await rows('/api/v1/projects')
+    departments.value = (await api('/api/v1/departments')).data || []
+    users.value = (await api('/api/v1/directory/users')).data || []
+  } catch (e) { error.value = e.message }
 }
-function open(row) {
+function openCreate() {
+  Object.assign(form, { id: null, code: '', name: '', department_id: departments.value[0]?.id || '', manager_ids: [], member_ids: [], start_date: '', end_date: '', status: 'active' })
   formError.value = ''
-  form.value = row
-    ? { id: row.id, code: row.code, name: row.name, department_id: row.department_id || '', manager_ids: (row.managers || []).map(m => m.id), start_date: row.start_date || '', end_date: row.end_date || '' }
-    : { id: null, code: '', name: '', department_id: '', manager_ids: [], start_date: '', end_date: '' }
+  drawer.value = true
+}
+function openEdit(row) {
+  Object.assign(form, {
+    id: row.id, code: row.code, name: row.name, department_id: row.department_id,
+    manager_ids: (row.managers || []).map(item => item.id),
+    member_ids: (row.members || []).map(item => item.id),
+    start_date: row.start_date, end_date: row.end_date, status: row.status
+  })
+  formError.value = ''
+  drawer.value = true
 }
 async function save() {
   formError.value = ''
-  if (!form.value.name.trim()) { formError.value = '项目名称必填'; return }
-  if (form.value.start_date && form.value.end_date && form.value.end_date < form.value.start_date) { formError.value = '结束时间不能早于开始时间'; return }
-  const body = { name: form.value.name, department_id: form.value.department_id || null, manager_ids: form.value.manager_ids, start_date: form.value.start_date || null, end_date: form.value.end_date || null }
+  if (!form.manager_ids.length) { formError.value = '请选择项目负责人'; return }
+  const payload = { ...form, manager_ids: form.manager_ids.map(Number), member_ids: form.member_ids.map(Number) }
+  delete payload.code
   try {
-    await api(form.value.id ? '/api/v1/projects/' + form.value.id : '/api/v1/projects', { method: form.value.id ? 'PUT' : 'POST', body: JSON.stringify(body) })
-    form.value = null
+    if (form.id) await api('/api/v1/projects/' + form.id, { method: 'PUT', body: JSON.stringify(payload) })
+    else await api('/api/v1/projects', { method: 'POST', body: JSON.stringify(payload) })
+    drawer.value = false
     await load()
   } catch (e) { formError.value = e.message }
 }
-function members(row) { formError.value = ''; memberForm.value = { id: row.id, name: row.name, member_ids: (row.members || []).map(m => m.id) } }
-async function saveMembers() {
-  try { await api('/api/v1/projects/' + memberForm.value.id + '/members', { method: 'PUT', body: JSON.stringify({ member_ids: memberForm.value.member_ids }) }); memberForm.value = null; await load() } catch (e) { formError.value = e.message }
+async function close(row) {
+  if (!confirm('关闭后不能再对该项目新增工时，确认关闭？')) return
+  try { await api('/api/v1/projects/' + row.id + '/close', { method: 'POST' }); await load() } catch (e) { error.value = e.message }
 }
-async function act(row, action) {
-  try { await api('/api/v1/projects/' + row.id + '/' + action, { method: 'POST' }); await load() } catch (e) { error.value = e.message }
+async function reopen(row) {
+  try { await api('/api/v1/projects/' + row.id + '/reopen', { method: 'POST' }); await load() } catch (e) { error.value = e.message }
 }
-onMounted(async () => {
-  await load()
-  try { users.value = await loadAll(api, '/api/v1/admin/users') } catch {}
-  try { departments.value = (await api('/api/v1/departments')).data } catch {}
-})
+onMounted(load)
 </script>

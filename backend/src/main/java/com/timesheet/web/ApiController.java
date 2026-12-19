@@ -121,16 +121,6 @@ public class ApiController {
         return ok(Map.of("message", "密码已修改，请重新登录"));
     }
 
-    @GetMapping("/me/notification-preferences")
-    public Map<String, Object> notificationPreferences() {
-        return ok(admin.notificationPreferences(user()));
-    }
-
-    @PutMapping("/me/notification-preferences")
-    public Map<String, Object> saveNotificationPreferences(@RequestBody Map<String, Object> body) {
-        return ok(admin.saveNotificationPreferences(user(), body));
-    }
-
     @GetMapping("/me/bindings")
     public Map<String, Object> bindings() {
         return ok(admin.bindings(user()));
@@ -261,6 +251,11 @@ public class ApiController {
         return ok(Map.of("message", "已删除"));
     }
 
+    @GetMapping("/directory/users")
+    public Map<String, Object> directory() {
+        return ok(admin.directory(user()));
+    }
+
     @GetMapping("/permissions")
     public Map<String, Object> permissionCatalog() {
         return ok(PermissionService.ALL_PERMISSIONS);
@@ -273,12 +268,14 @@ public class ApiController {
 
     @GetMapping("/projects")
     public Map<String, Object> projects(@RequestParam(required = false) Integer page, @RequestParam(required = false) Integer page_size,
-                                        @RequestParam(required = false) String keyword, @RequestParam(required = false) String status) {
+                                        @RequestParam(required = false) String keyword, @RequestParam(required = false) String status,
+                                        @RequestParam(required = false) Long department_id) {
         AppUser actor = user();
         permissions.assertCan(actor, "project.view");
         List<Map<String, Object>> rows = work.visibleProjects(actor).stream()
                 .filter(p -> keyword == null || keyword.isBlank() || p.getName().contains(keyword) || p.getCode().contains(keyword))
                 .filter(p -> status == null || status.isBlank() || status.equals(p.getStatus()))
+                .filter(p -> department_id == null || department_id.equals(p.getDepartmentId()))
                 .map(work::projectView)
                 .toList();
         return page(rows, page, page_size);
@@ -317,11 +314,6 @@ public class ApiController {
     @PostMapping("/projects/{id}/reopen")
     public Map<String, Object> reopen(@PathVariable Long id) {
         return ok(work.projectView(work.setProjectStatus(user(), id, "active", "project.reopen")));
-    }
-
-    @GetMapping("/timesheets/approval-preview")
-    public Map<String, Object> approvalPreview(@RequestParam(required = false) Long project_id) {
-        return ok(workflow.previewFlow(user(), project_id));
     }
 
     @GetMapping("/timesheets/selectable-projects")
@@ -402,14 +394,29 @@ public class ApiController {
         return ok(admin.attachmentLimits(user()));
     }
 
-    @GetMapping("/approvals/handled")
-    public Map<String, Object> handled() {
-        return ok(admin.handled(user()));
-    }
-
     @GetMapping("/approvals/pending")
     public Map<String, Object> pending() {
         return ok(admin.pending(user()));
+    }
+
+    @GetMapping("/approvals/history")
+    public Map<String, Object> approvalHistory() {
+        return ok(admin.approvalHistory(user()));
+    }
+
+    @PostMapping("/timesheets/week")
+    public Map<String, Object> week(@RequestBody Map<String, Object> body) {
+        List<Map<String, Object>> saved = new java.util.ArrayList<>();
+        boolean submit = Boolean.TRUE.equals(body.get("submit")) || "true".equals(String.valueOf(body.get("submit")));
+        for (Object raw : ids(body.get("items"))) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> item = new LinkedHashMap<>((Map<String, Object>) raw);
+            Long id = item.get("id") == null || item.get("id").toString().isBlank() ? null : Long.valueOf(item.get("id").toString());
+            Timesheet sheet = work.saveTimesheet(user(), id, item);
+            if (submit) sheet = work.submit(user(), sheet.getId());
+            saved.add(work.timesheetView(sheet));
+        }
+        return ok(saved);
     }
 
     @PostMapping("/approvals/{id}/approve")
@@ -474,6 +481,21 @@ public class ApiController {
         return ok(Map.of("message", "已停用"));
     }
 
+    @GetMapping("/approval-flows/{id}/versions")
+    public Map<String, Object> flowVersions(@PathVariable Long id) {
+        return ok(admin.flowVersions(user(), id));
+    }
+
+    @GetMapping("/me/notification-preferences")
+    public Map<String, Object> prefs() {
+        return ok(admin.preferences(user()));
+    }
+
+    @PutMapping("/me/notification-preferences")
+    public Map<String, Object> savePrefs(@RequestBody List<Map<String, Object>> body) {
+        return ok(admin.savePreferences(user(), body));
+    }
+
     @GetMapping("/approval-flows/{id}/diagram")
     public Map<String, Object> diagram(@PathVariable Long id) {
         return ok(admin.diagram(user(), id));
@@ -504,20 +526,49 @@ public class ApiController {
 
     @GetMapping("/statistics/by-user")
     public Map<String, Object> byUser(@RequestParam(required = false) String start_date, @RequestParam(required = false) String end_date,
-                                      @RequestParam(defaultValue = "false") boolean include_pending) {
-        return ok(admin.statistics(user(), "user", include_pending, start_date, end_date));
+                                      @RequestParam(defaultValue = "false") boolean include_pending,
+                                      @RequestParam(required = false) String metric_scope, @RequestParam(required = false) Long user_id,
+                                      @RequestParam(required = false) Long project_id, @RequestParam(required = false) Long department_id,
+                                      @RequestParam(required = false) String status) {
+        return ok(statistics("user", start_date, end_date, include_pending, metric_scope, user_id, project_id, department_id, status));
     }
 
     @GetMapping("/statistics/by-project")
     public Map<String, Object> byProject(@RequestParam(required = false) String start_date, @RequestParam(required = false) String end_date,
-                                         @RequestParam(defaultValue = "false") boolean include_pending) {
-        return ok(admin.statistics(user(), "project", include_pending, start_date, end_date));
+                                         @RequestParam(defaultValue = "false") boolean include_pending,
+                                         @RequestParam(required = false) String metric_scope, @RequestParam(required = false) Long user_id,
+                                         @RequestParam(required = false) Long project_id, @RequestParam(required = false) Long department_id,
+                                         @RequestParam(required = false) String status) {
+        return ok(statistics("project", start_date, end_date, include_pending, metric_scope, user_id, project_id, department_id, status));
     }
 
     @GetMapping("/statistics/by-department")
     public Map<String, Object> byDepartment(@RequestParam(required = false) String start_date, @RequestParam(required = false) String end_date,
-                                            @RequestParam(defaultValue = "false") boolean include_pending) {
-        return ok(admin.statistics(user(), "department", include_pending, start_date, end_date));
+                                            @RequestParam(defaultValue = "false") boolean include_pending,
+                                            @RequestParam(required = false) String metric_scope, @RequestParam(required = false) Long user_id,
+                                            @RequestParam(required = false) Long project_id, @RequestParam(required = false) Long department_id,
+                                            @RequestParam(required = false) String status) {
+        return ok(statistics("department", start_date, end_date, include_pending, metric_scope, user_id, project_id, department_id, status));
+    }
+
+    @GetMapping("/statistics/by-date")
+    public Map<String, Object> byDate(@RequestParam(required = false) String start_date, @RequestParam(required = false) String end_date,
+                                      @RequestParam(defaultValue = "false") boolean include_pending,
+                                      @RequestParam(required = false) String metric_scope, @RequestParam(required = false) Long user_id,
+                                      @RequestParam(required = false) Long project_id, @RequestParam(required = false) Long department_id,
+                                      @RequestParam(required = false) String status) {
+        return ok(statistics("date", start_date, end_date, include_pending, metric_scope, user_id, project_id, department_id, status));
+    }
+
+    private List<Map<String, Object>> statistics(String group, String start, String end, boolean includePending, String metricScope,
+                                                 Long userId, Long projectId, Long departmentId, String status) {
+        Map<String, Object> filters = new LinkedHashMap<>();
+        if (userId != null) filters.put("user_id", userId);
+        if (projectId != null) filters.put("project_id", projectId);
+        if (departmentId != null) filters.put("department_id", departmentId);
+        if (status != null && !status.isBlank()) filters.put("status", status);
+        String metric = metricScope == null || metricScope.isBlank() ? (includePending ? "pending" : "approved") : metricScope;
+        return admin.statistics(user(), group, metric, start, end, filters);
     }
 
     @GetMapping("/audit-logs")
@@ -712,12 +763,6 @@ public class ApiController {
         Map<String, Object> changes = body.get("changes") instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
         List<Long> ids = ids(body.get("ids")).stream().map(v -> Long.valueOf(v.toString())).toList();
         return ok(lists.batchUpdate(user(), list, ids, new LinkedHashMap<>(changes)));
-    }
-
-    @PostMapping("/lists/{list}/batch-delete/preview")
-    public Map<String, Object> batchDeletePreview(@PathVariable String list, @RequestBody Map<String, Object> body) {
-        List<Long> ids = ids(body.get("ids")).stream().map(v -> Long.valueOf(v.toString())).toList();
-        return ok(lists.batchDeletePreview(user(), list, ids));
     }
 
     @PostMapping("/lists/{list}/batch-delete")

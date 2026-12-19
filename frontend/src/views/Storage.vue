@@ -1,95 +1,112 @@
 <template>
-  <h2>文件存储配置</h2>
-  <p v-if="error" class="error">{{ error }}</p>
-  <h3>存储类型</h3>
-  <div class="row"><input v-model="typeName" placeholder="存储类型名称" /><input v-model="typeAdapter" placeholder="适配标识，如 local / s3 / ftp" /><button @click="addType">新增类型</button></div>
-  <DataTable :rows="types" :columns="typeColumns">
-  <template #actions="{ row }">
-    <button @click="editingType = { id: row.id, name: row.name, adapter: row.adapter }">编辑</button>
-    <button @click="setTypeStatus(row, row.status === 'disabled' ? 'active' : 'disabled')">{{ row.status === 'disabled' ? '启用' : '停用' }}</button>
-  </template>
-</DataTable>
-<div v-if="editingType" class="dialog-mask" @click.self="editingType = null">
-  <div class="card">
-    <h3>编辑存储类型</h3>
-    <div class="field"><label>类型名称</label><input v-model="editingType.name" /></div>
-    <div class="field"><label>适配标识</label><input v-model="editingType.adapter" /></div>
-    <div class="row"><button class="primary" @click="saveType">保存</button><button @click="editingType = null">取消</button></div>
-  </div>
-</div>
-  <h3>存储位置</h3>
-  <div class="row">
-    <select v-model="config.storage_type_id"><option value="">选择类型</option><option v-for="t in types" :key="t.id" :value="t.id">{{ t.name }}</option></select>
-    <input v-model="config.name" placeholder="配置名称" />
-    <input v-model="config.base_path" placeholder="路径或地址" />
-    <button @click="saveConfig">保存配置</button>
-    <button @click="testConfig">测试连接</button>
-  </div>
-  <p v-if="testMsg" class="muted">{{ testMsg }}</p>
-  <DataTable :rows="configs" :columns="configColumns">
-    <template #actions="{ row }"><button v-if="!row.is_active" @click="activate(row)">设为当前写入位置</button><span v-else class="tag">当前</span></template>
-  </DataTable>
-  <h3>附件限制</h3>
-  <div class="row">
-    <label>单个文件上限（MB）<input type="number" v-model="limits.max_size_mb" /></label>
-    <label>每条最多附件数<input type="number" v-model="limits.max_count" /></label>
-    <label>允许格式<input v-model="extText" /></label>
-    <button class="primary" @click="saveLimits">保存限制</button>
-  </div>
-  <p class="muted">修改只影响之后的上传。</p>
+  <section class="panel split">
+    <div>
+      <button class="primary" @click="addType">新增存储类型</button>
+      <div class="side-list">
+        <button v-for="item in types" :key="item.id" :class="{ active: currentType?.id === item.id }" @click="currentType = item">
+          {{ item.name }} <span class="muted">{{ item.adapter }}</span>
+          <div class="muted">{{ item.status }}</div>
+        </button>
+      </div>
+    </div>
+    <div>
+      <h3>存储配置</h3>
+      <label>配置名称</label><input v-model="form.name" />
+      <label>存储类型</label>
+      <select v-model="form.storage_type_id"><option v-for="item in types" :key="item.id" :value="item.id">{{ item.name }}</option></select>
+      <label>存储路径</label><input v-model="form.base_path" />
+      <label>服务地址</label><input v-model="form.endpoint" />
+      <label>Access Key</label><input v-model="form.access_key" />
+      <label>Secret Key</label><input v-model="form.secret_key" type="password" placeholder="保存后不明文显示" />
+      <div class="row">
+        <button class="ghost" @click="test">测试连接</button>
+        <button class="primary" @click="save">保存配置</button>
+      </div>
+      <p v-if="testMessage" :class="testOk ? 'ok' : 'error'">{{ testMessage }}</p>
+      <table>
+        <thead><tr><th>名称</th><th>路径</th><th>当前使用</th><th>密钥</th><th></th></tr></thead>
+        <tbody>
+          <tr v-for="row in configs" :key="row.id">
+            <td>{{ row.name }}</td>
+            <td>{{ row.base_path }}</td>
+            <td>{{ row.is_active ? '当前使用' : '' }}</td>
+            <td>{{ row.has_secret ? '已保存，不明文显示' : '未填写' }}</td>
+            <td><button class="ghost" @click="activate(row.id)">设为当前写入位置</button></td>
+          </tr>
+        </tbody>
+      </table>
+      <h3>附件限制</h3>
+      <label>单个文件大小上限（MB）</label><input v-model="limits.max_size_mb" />
+      <label>每条记录附件数量上限</label><input v-model="limits.max_count" />
+      <label>允许的文件格式</label><input v-model="extensions" />
+      <div class="row">
+        <button class="primary" @click="saveLimits">保存附件限制</button>
+        <button class="ghost" @click="resetLimits">恢复默认值</button>
+      </div>
+      <p v-if="error" class="error">{{ error }}</p>
+    </div>
+  </section>
 </template>
+
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
-import DataTable from '../components/DataTable.vue'
-import { AUDIT_COLUMNS } from '../components/table'
-const types = ref([]); const configs = ref([]); const error = ref(''); const testMsg = ref('')
-const typeName = ref(''); const typeAdapter = ref('')
-const config = reactive({ storage_type_id: '', name: '', base_path: '' })
-const limits = reactive({ max_size_mb: 20, max_count: 5, allowed_extensions: [] })
-const extText = ref('')
-const typeColumns = [{ key: 'name', label: '类型名称' }, { key: 'adapter', label: '适配标识' }, { key: 'status', label: '状态', status: true }, ...AUDIT_COLUMNS]
-const editingType = ref(null)
-const configColumns = [
-  { key: 'name', label: '配置名称' }, { key: 'storage_type_id', label: '类型', get: r => types.value.find(t => t.id === r.storage_type_id)?.name },
-  { key: 'base_path', label: '路径' }, { key: 'is_active', label: '当前写入', get: r => r.is_active ? '是' : '' },
-  ...AUDIT_COLUMNS
-]
+
+const types = ref([])
+const configs = ref([])
+const currentType = ref(null)
+const limits = reactive({ max_size_mb: 20, max_count: 5 })
+const extensions = ref('jpg,jpeg,png,gif,pdf,doc,docx,xls,xlsx,ppt,pptx,zip,rar,7z')
+const form = reactive({ name: '', storage_type_id: '', base_path: '', endpoint: '', access_key: '', secret_key: '' })
+const error = ref('')
+const testMessage = ref('')
+const testOk = ref(false)
+
 async function load() {
-  error.value = ''
-  try { types.value = (await api('/api/v1/storage-types')).data } catch (e) { error.value = e.message }
-  try { configs.value = (await api('/api/v1/storage-configs')).data } catch (e) { error.value = e.message }
-  try {
-    const data = (await api('/api/v1/settings/attachment-limits')).data
-    Object.assign(limits, data)
-    extText.value = (data.allowed_extensions || []).join(',')
-  } catch {}
+  types.value = (await api('/api/v1/storage-types')).data || []
+  configs.value = (await api('/api/v1/storage-configs')).data || []
+  const body = (await api('/api/v1/settings/attachment-limits')).data || {}
+  limits.max_size_mb = body.max_size_mb || 20
+  limits.max_count = body.max_count || 5
+  if (body.allowed_extensions) extensions.value = body.allowed_extensions.join(',')
+  if (!form.storage_type_id && types.value[0]) form.storage_type_id = types.value[0].id
 }
 async function addType() {
-  if (!typeName.value.trim()) { error.value = '存储类型名称必填'; return }
-  try { await api('/api/v1/storage-types', { method: 'POST', body: JSON.stringify({ name: typeName.value, adapter: typeAdapter.value }) }); typeName.value = ''; await load() } catch (e) { error.value = e.message }
+  const name = prompt('存储类型名称')
+  if (!name) return
+  try { await api('/api/v1/storage-types', { method: 'POST', body: JSON.stringify({ name, adapter: 'custom' }) }); await load() } catch (e) { error.value = e.message }
 }
-async function saveType() {
-  if (!editingType.value.name.trim()) { error.value = '存储类型名称必填'; return }
-  try { await api('/api/v1/storage-types/' + editingType.value.id, { method: 'PUT', body: JSON.stringify({ name: editingType.value.name, adapter: editingType.value.adapter }) }); editingType.value = null; await load() } catch (e) { error.value = e.message }
+async function test() {
+  const body = await api('/api/v1/storage-configs/test', { method: 'POST', body: JSON.stringify(form) })
+  testOk.value = Boolean(body.data.ok)
+  testMessage.value = body.data.message
 }
-async function setTypeStatus(row, status) {
-  try { await api('/api/v1/storage-types/' + row.id, { method: 'PUT', body: JSON.stringify({ status }) }); await load() } catch (e) { error.value = e.message }
-}
-async function saveConfig() {
-  try { await api('/api/v1/storage-configs', { method: 'POST', body: JSON.stringify({ ...config, storage_type_id: Number(config.storage_type_id) }) }); await load() } catch (e) { error.value = e.message }
-}
-async function testConfig() {
-  try { const body = await api('/api/v1/storage-configs/test', { method: 'POST', body: JSON.stringify(config) }); testMsg.value = body.data.message || JSON.stringify(body.data) } catch (e) { testMsg.value = e.message }
-}
-async function activate(row) {
-  try { await api('/api/v1/storage-configs/' + row.id + '/activate', { method: 'POST' }); await load() } catch (e) { error.value = e.message }
-}
-async function saveLimits() {
+async function save() {
+  error.value = ''
   try {
-    await api('/api/v1/settings/attachment-limits', { method: 'PUT', body: JSON.stringify({ max_size_mb: Number(limits.max_size_mb), max_count: Number(limits.max_count), allowed_extensions: extText.value.split(',').map(s => s.trim()).filter(Boolean) }) })
+    await api('/api/v1/storage-configs', { method: 'POST', body: JSON.stringify({
+      name: form.name, storage_type_id: form.storage_type_id, base_path: form.base_path,
+      config: { endpoint: form.endpoint, access_key: form.access_key, secret_key: form.secret_key }
+    }) })
+    form.secret_key = ''
     await load()
   } catch (e) { error.value = e.message }
 }
-onMounted(load)
+async function activate(id) {
+  try { await api('/api/v1/storage-configs/' + id + '/activate', { method: 'POST' }); await load() } catch (e) { error.value = e.message }
+}
+async function saveLimits() {
+  try {
+    await api('/api/v1/settings/attachment-limits', { method: 'PUT', body: JSON.stringify({
+      max_size_mb: Number(limits.max_size_mb), max_count: Number(limits.max_count),
+      allowed_extensions: extensions.value.split(',').map(item => item.trim()).filter(Boolean)
+    }) })
+  } catch (e) { error.value = e.message }
+}
+function resetLimits() {
+  limits.max_size_mb = 20
+  limits.max_count = 5
+  extensions.value = 'jpg,jpeg,png,gif,pdf,doc,docx,xls,xlsx,ppt,pptx,zip,rar,7z'
+}
+onMounted(() => load().catch(e => { error.value = e.message }))
 </script>

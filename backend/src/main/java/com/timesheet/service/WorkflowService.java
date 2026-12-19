@@ -25,9 +25,6 @@ import com.timesheet.repo.AppUserRepository;
 import com.timesheet.repo.DepartmentRepository;
 import com.timesheet.repo.InboxMessageRepository;
 import com.timesheet.repo.NotificationChannelRepository;
-import com.timesheet.repo.NotificationPreferenceRepository;
-import com.timesheet.domain.NotificationPreference;
-import com.timesheet.common.Jsons;
 import com.timesheet.repo.NotificationDeliveryRepository;
 import com.timesheet.repo.ProjectManagerRepository;
 import com.timesheet.repo.ProjectRepository;
@@ -40,8 +37,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -62,7 +57,6 @@ public class WorkflowService {
     private final TodoItemRepository todos;
     private final InboxMessageRepository messages;
     private final NotificationChannelRepository channels;
-    private final NotificationPreferenceRepository preferences;
     private final NotificationDeliveryRepository deliveries;
     private final PermissionService permissions;
     private final AuditService audit;
@@ -73,7 +67,6 @@ public class WorkflowService {
                            ProjectManagerRepository managers, AppUserRepository users, DepartmentRepository departments,
                            RoleRepository roles, UserRoleRepository userRoles, TodoItemRepository todos,
                            InboxMessageRepository messages, NotificationChannelRepository channels,
-                           NotificationPreferenceRepository preferences,
                            NotificationDeliveryRepository deliveries, PermissionService permissions, AuditService audit) {
         this.flows = flows;
         this.versions = versions;
@@ -89,7 +82,6 @@ public class WorkflowService {
         this.todos = todos;
         this.messages = messages;
         this.channels = channels;
-        this.preferences = preferences;
         this.deliveries = deliveries;
         this.permissions = permissions;
         this.audit = audit;
@@ -168,17 +160,54 @@ public class WorkflowService {
         tasks.findAll().stream()
                 .filter(t -> sheet.getId().equals(t.getTimesheetId()) && "pending".equals(t.getStatus()))
                 .forEach(t -> { t.setStatus("cancelled"); tasks.save(t); });
+        closeTodos(sheet, List.of("pending_approval", "approval_overdue", "pending_assignee"));
+        if (returnToPrevious(sheet, actor, reason)) {
+            audit.record("reject", "approval", "timesheet", sheet.getId(), null, null, "success", reason, null);
+            return timesheets.findById(sheet.getId()).orElse(sheet);
+        }
         sheet.setStatus("rejected");
         sheet.setPendingChange(null);
         sheet.setOverdue(false);
         sheet.setVersion(sheet.getVersion() + 1);
         timesheets.save(sheet);
         record(sheet, actor.getId(), "reject", reason, sheet.getCurrentNodeId(), null);
-        closeTodos(sheet, List.of("pending_approval", "approval_overdue", "pending_assignee"));
         openTodo(sheet, sheet.getUserId(), "rejected_to_revise", false);
         notifyUser(sheet.getUserId(), "rejected", "工时被驳回", "驳回原因：" + reason, sheet.getId());
         audit.record("reject", "approval", "timesheet", sheet.getId(), null, null, "success", reason, null);
         return sheet;
+    }
+
+    private boolean returnToPrevious(Timesheet sheet, AppUser actor, String reason) {
+        if (sheet.getFlowVersionId() == null || sheet.getCurrentNodeId() == null) return false;
+        try {
+            ApprovalFlowVersion version = versions.findById(sheet.getFlowVersionId()).orElse(null);
+            if (version == null) return false;
+            JsonNode root = mapper.readTree(version.getDefinition());
+            JsonNode current = findNode(root, sheet.getCurrentNodeId());
+            if (current == null || !"previous".equals(current.path("reject_to").asText("submitter"))) return false;
+            JsonNode previous = previousApprovalNode(root, sheet.getCurrentNodeId());
+            if (previous == null) return false;
+            sheet.setStatus("pending");
+            sheet.setOverdue(false);
+            sheet.setPendingAssignee(false);
+            sheet.setVersion(sheet.getVersion() + 1);
+            timesheets.save(sheet);
+            record(sheet, actor.getId(), "reject", reason + "；退回节点 " + previous.path("id").asText(), sheet.getCurrentNodeId(), null);
+            enterNode(sheet, version.getDefinition(), previous, actor);
+            notifyUser(sheet.getUserId(), "rejected", "工时被退回上一级", "驳回原因：" + reason, sheet.getId());
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private JsonNode previousApprovalNode(JsonNode root, String currentId) {
+        JsonNode previous = null;
+        for (JsonNode node : root.path("nodes")) {
+            if (currentId.equals(node.path("id").asText())) return previous;
+            if ("approval".equals(node.path("type").asText())) previous = node;
+        }
+        return null;
     }
 
     @Transactional
@@ -242,41 +271,6 @@ public class WorkflowService {
         return errors;
     }
 
-    public Map<String, Object> previewFlow(AppUser actor, Long projectId) {
-        Timesheet probe = new Timesheet();
-        probe.setTenantId(actor.getTenantId());
-        probe.setUserId(actor.getId());
-        if (projectId != null) probe.setProjectId(projectId);
-        ApprovalFlow flow = previewMatch(probe, projectId);
-        Map<String, Object> out = new LinkedHashMap<>();
-        if (flow == null) {
-            out.put("nodes", List.of());
-            return out;
-        }
-        ApprovalFlowVersion version = versions.findAll().stream()
-                .filter(v -> flow.getId().equals(v.getFlowId()) && flow.getCurrentVersion().equals(v.getVersion()))
-                .findFirst().orElse(null);
-        out.put("flow_id", flow.getId());
-        out.put("name", flow.getName());
-        out.put("definition", version == null ? Map.of() : com.timesheet.common.Jsons.map(version.getDefinition()));
-        return out;
-    }
-
-    private ApprovalFlow previewMatch(Timesheet probe, Long projectId) {
-        if (projectId != null) return matchFlow(probe);
-        AppUser user = users.findById(probe.getUserId()).orElse(null);
-        List<ApprovalFlow> active = flows.findAll().stream()
-                .filter(f -> probe.getTenantId().equals(f.getTenantId()) && "active".equals(f.getStatus()))
-                .sorted((a, b) -> Integer.compare(rank(a), rank(b)))
-                .toList();
-        for (ApprovalFlow flow : active) {
-            List<Long> ids = com.timesheet.common.Jsons.longs(flow.getScopeIds());
-            if ("department".equals(flow.getScopeType()) && user != null && user.getDepartmentId() != null && ids.contains(user.getDepartmentId())) return flow;
-            if ("all".equals(flow.getScopeType())) return flow;
-        }
-        return null;
-    }
-
     private ApprovalFlow matchFlow(Timesheet sheet) {
         Project project = projects.findById(sheet.getProjectId()).orElse(null);
         AppUser user = users.findById(sheet.getUserId()).orElse(null);
@@ -303,24 +297,6 @@ public class WorkflowService {
     }
 
     private void enterNode(Timesheet sheet, String definition, JsonNode node, AppUser previous) {
-        if ("cc".equals(node.path("type").asText())) {
-            for (Long userId : resolve(node, sheet)) {
-                notifyUser(userId, "cc", "抄送工时", "有一条工时抄送给您", sheet.getId());
-            }
-            JsonNode after = nextNode(definition, node.path("id").asText(), sheet);
-            if (after == null || "end".equals(after.path("type").asText())) {
-                applyPendingChange(sheet);
-                sheet.setStatus("approved");
-                sheet.setCurrentNodeId("end");
-                sheet.setOverdue(false);
-                sheet.setPendingAssignee(false);
-                timesheets.save(sheet);
-                record(sheet, null, "approve", "抄送后流程结束，审批通过", "end", null);
-                return;
-            }
-            enterNode(sheet, definition, after, previous);
-            return;
-        }
         if ("condition".equals(node.path("type").asText())) {
             JsonNode next = nextNode(definition, node.path("id").asText(), sheet);
             if (next == null || "end".equals(next.path("type").asText())) {
@@ -474,6 +450,10 @@ public class WorkflowService {
         double actual = switch (field) {
             case "hours" -> sheet.getHours().doubleValue();
             case "project_id" -> sheet.getProjectId();
+            case "department_id" -> {
+                AppUser submitter = users.findById(sheet.getUserId()).orElse(null);
+                yield submitter == null || submitter.getDepartmentId() == null ? 0 : submitter.getDepartmentId();
+            }
             default -> 0;
         };
         return switch (op) {
@@ -551,16 +531,6 @@ public class WorkflowService {
                 });
     }
 
-
-    private boolean acceptsChannel(Long userId, String channel, String event) {
-        List<NotificationPreference> saved = preferences.findAll().stream().filter(p -> userId.equals(p.getUserId())).toList();
-        for (NotificationPreference pref : saved) {
-            if (channel.equals(pref.getChannel()) && !Boolean.TRUE.equals(pref.getEnabled())) return false;
-            if ("_events".equals(pref.getChannel()) && pref.getEvents() != null && !pref.getEvents().isBlank() && !Jsons.strings(pref.getEvents()).contains(event)) return false;
-        }
-        return true;
-    }
-
     public void notifyUser(Long userId, String event, String title, String content, Long timesheetId) {
         AppUser user = users.findById(userId).orElse(null);
         if (user == null) return;
@@ -574,7 +544,6 @@ public class WorkflowService {
         messages.save(message);
         for (NotificationChannel channel : channels.findAll()) {
             if (!user.getTenantId().equals(channel.getTenantId()) || !Boolean.TRUE.equals(channel.getEnabled())) continue;
-            if (!"in_app".equals(channel.getChannel()) && !acceptsChannel(userId, channel.getChannel(), event)) continue;
             NotificationDelivery delivery = new NotificationDelivery();
             delivery.setTenantId(user.getTenantId());
             delivery.setNotificationId(message.getId());
