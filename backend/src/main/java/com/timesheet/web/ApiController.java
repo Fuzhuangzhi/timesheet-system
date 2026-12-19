@@ -592,6 +592,11 @@ public class ApiController {
         return ok(admin.errorLogs(user()));
     }
 
+    @GetMapping("/error-logs/summary")
+    public Map<String, Object> errorSummary() {
+        return ok(admin.errorLogSummary(user()));
+    }
+
     @GetMapping("/error-logs/{id}")
     public Map<String, Object> error(@PathVariable Long id) {
         return ok(admin.errorLog(user(), id));
@@ -632,6 +637,21 @@ public class ApiController {
     @GetMapping("/notification-deliveries")
     public Map<String, Object> deliveries() {
         return ok(admin.deliveries(user()));
+    }
+
+    @GetMapping("/notification-deliveries/summary")
+    public Map<String, Object> deliverySummary() {
+        return ok(admin.deliverySummary(user()));
+    }
+
+    @PostMapping("/notification-deliveries/batch-retry")
+    public Map<String, Object> batchRetry(@RequestBody Map<String, Object> body) {
+        List<Long> ids = new java.util.ArrayList<>();
+        Object raw = body.get("ids");
+        if (raw instanceof List<?> list) {
+            for (Object item : list) if (item != null) ids.add(Long.valueOf(item.toString()));
+        }
+        return ok(admin.retryDeliveries(user(), ids));
     }
 
     @PostMapping("/notification-deliveries/{id}/retry")

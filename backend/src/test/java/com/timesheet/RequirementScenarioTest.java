@@ -700,6 +700,81 @@ class RequirementScenarioTest {
     }
 
     @Test
+    void waitDurationUnreportedFiltersAndOpsDetailsAreExposed() throws Exception {
+        String admin = login("demo", "admin", "Admin@123");
+        String lina = login("demo", "lina", "Admin@123");
+        String chen = login("demo", "chenchen", "Admin@123");
+        long sheetId = idOf(postJson("/api/v1/timesheets", lina,
+                "{\"project_id\":1,\"work_date\":\"2026-06-12\",\"hours\":2,\"description\":\"等待时长\"}"));
+        mvc.perform(post("/api/v1/timesheets/" + sheetId + "/submit").header("Authorization", "Bearer " + lina))
+                .andExpect(status().isOk());
+
+        JsonNode pending = mapper.readTree(mvc.perform(get("/api/v1/approvals/pending").header("Authorization", "Bearer " + chen))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        boolean sawWait = false;
+        for (JsonNode row : pending) {
+            if (row.path("id").asLong() == sheetId) {
+                sawWait = row.has("wait_text") && row.has("transferred");
+            }
+        }
+        assertTrue(sawWait);
+
+        JsonNode todos = mapper.readTree(mvc.perform(get("/api/v1/todos").header("Authorization", "Bearer " + chen))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        boolean todoWait = false;
+        for (JsonNode row : todos) {
+            if (row.path("target_id").asLong() == sheetId) todoWait = row.has("wait_text");
+        }
+        assertTrue(todoWait);
+
+        JsonNode filtered = mapper.readTree(mvc.perform(get("/api/v1/statistics/by-user?project_id=1&start_date=2026-06-12&end_date=2026-06-12&include_pending=true")
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        assertTrue(filtered.isArray());
+
+        JsonNode users = mapper.readTree(mvc.perform(get("/api/v1/admin/users?page_size=100").header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        assertTrue(users.get(0).has("must_change_password"));
+        assertTrue(users.get(0).has("wecom_bound"));
+
+        MvcResult dashboard = postJson("/api/v1/dashboards", admin,
+                "{\"name\":\"未申报大屏\",\"refresh_seconds\":10,\"widgets\":[{\"type\":\"table\",\"title\":\"未申报人员\",\"source\":\"unreported\"}],\"published\":true}");
+        JsonNode dash = mapper.readTree(mvc.perform(get("/api/v1/dashboards/" + idOf(dashboard) + "/data")
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        assertTrue(dash.path("unreported").isArray());
+
+        MvcResult otherDash = mvc.perform(get("/api/v1/dashboards/" + idOf(dashboard) + "/data")
+                        .header("Authorization", "Bearer " + login("other", "admin", "Admin@123")))
+                .andReturn();
+        assertEquals(404, otherDash.getResponse().getStatus());
+
+        JsonNode summary = mapper.readTree(mvc.perform(get("/api/v1/error-logs/summary").header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        assertTrue(summary.has("call_count"));
+        assertTrue(summary.has("error_count"));
+
+        MvcResult forbiddenSummary = mvc.perform(get("/api/v1/error-logs/summary").header("Authorization", "Bearer " + lina)).andReturn();
+        assertEquals(403, forbiddenSummary.getResponse().getStatus());
+
+        JsonNode monitor = mapper.readTree(mvc.perform(get("/api/v1/monitor/current").header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        assertTrue(monitor.path("services").isArray() && monitor.path("services").size() >= 5);
+
+        JsonNode deliveries = mapper.readTree(mvc.perform(get("/api/v1/notification-deliveries/summary")
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        assertTrue(deliveries.has("today_sent"));
+
+        MvcResult retry = postJson("/api/v1/notification-deliveries/batch-retry", admin, "{\"ids\":[999999]}");
+        assertEquals(200, retry.getResponse().getStatus());
+        assertEquals(0, data(retry).path("retried").asInt());
+
+        MvcResult exported = mvc.perform(get("/api/v1/lists/notifications/export").header("Authorization", "Bearer " + lina)).andReturn();
+        assertEquals(200, exported.getResponse().getStatus());
+    }
+
+    @Test
     void remainingListsCanBeExported() throws Exception {
         String admin = login("demo", "admin", "Admin@123");
         for (String list : List.of("roles", "todos", "approvals", "statistics", "dashboards", "flows", "reports", "error-logs", "usage", "notification-deliveries")) {

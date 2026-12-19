@@ -7,6 +7,7 @@ import com.timesheet.domain.Dashboard;
 import com.timesheet.domain.Department;
 import com.timesheet.domain.ErrorLog;
 import com.timesheet.domain.ImportJob;
+import com.timesheet.domain.InboxMessage;
 import com.timesheet.domain.NotificationDelivery;
 import com.timesheet.domain.Project;
 import com.timesheet.domain.ReportScheme;
@@ -22,6 +23,7 @@ import com.timesheet.repo.DashboardRepository;
 import com.timesheet.repo.DepartmentRepository;
 import com.timesheet.repo.ErrorLogRepository;
 import com.timesheet.repo.ImportJobRepository;
+import com.timesheet.repo.InboxMessageRepository;
 import com.timesheet.repo.NotificationDeliveryRepository;
 import com.timesheet.repo.ProjectRepository;
 import com.timesheet.repo.ReportSchemeRepository;
@@ -63,6 +65,7 @@ public class ListService {
     private final ErrorLogRepository errorLogs;
     private final AuditLogRepository auditLogs;
     private final NotificationDeliveryRepository deliveries;
+    private final InboxMessageRepository messages;
     private final ApprovalFlowVersionRepository versions;
     private final WorkService work;
     private final AdminService admin;
@@ -74,7 +77,7 @@ public class ListService {
                        DepartmentRepository departments, ProjectRepository projects, TimesheetRepository timesheets,
                        TodoItemRepository todos, DashboardRepository dashboards, ApprovalFlowRepository flows,
                        ReportSchemeRepository reports, ErrorLogRepository errorLogs, AuditLogRepository auditLogs,
-                       NotificationDeliveryRepository deliveries, ApprovalFlowVersionRepository versions,
+                       NotificationDeliveryRepository deliveries, InboxMessageRepository messages, ApprovalFlowVersionRepository versions,
                        WorkService work, AdminService admin, PermissionService permissions, AuditService audit, PasswordEncoder encoder) {
         this.jobs = jobs;
         this.users = users;
@@ -90,6 +93,7 @@ public class ListService {
         this.errorLogs = errorLogs;
         this.auditLogs = auditLogs;
         this.deliveries = deliveries;
+        this.messages = messages;
         this.versions = versions;
         this.work = work;
         this.admin = admin;
@@ -108,7 +112,7 @@ public class ListService {
             case "dashboards" -> List.of("方案名称", "刷新秒数");
             case "reports" -> List.of("方案名称", "统计口径", "展示方式");
             case "flows" -> List.of("流程名称", "适用范围", "优先级");
-            case "todos", "approvals", "statistics", "error-logs", "usage", "notification-deliveries" -> List.of("编号", "说明");
+            case "todos", "approvals", "statistics", "error-logs", "usage", "notification-deliveries", "notifications" -> List.of("编号", "说明");
             default -> List.of("名称");
         };
         return workbook(List.of(headers));
@@ -263,6 +267,10 @@ public class ListService {
             rows.add(List.of("渠道", "事件", "结果", "失败原因"));
             deliveries.findAll().stream().filter(d -> actor.getTenantId().equals(d.getTenantId()))
                     .forEach(d -> rows.add(List.of(n(d.getChannel()), n(d.getEvent()), n(d.getStatus()), n(d.getErrorMessage()))));
+        } else if ("notifications".equals(list)) {
+            rows.add(List.of("标题", "内容", "事件", "已读"));
+            messages.findAll().stream().filter(m -> actor.getId().equals(m.getUserId()))
+                    .forEach(m -> rows.add(List.of(n(m.getTitle()), n(m.getContent()), n(m.getEvent()), m.getReadAt() == null ? "未读" : "已读")));
         } else if ("audit-logs".equals(list)) {
             permissions.assertCan(actor, "audit.view");
             rows.add(List.of("操作人", "操作", "模块", "结果", "时间"));
@@ -337,6 +345,7 @@ public class ListService {
             case "error-logs" -> permissions.can(actor, "errorlog.view");
             case "notification-deliveries" -> permissions.can(actor, "notify.manage");
             case "todos", "statistics", "usage" -> permissions.can(actor, "todo.view") || permissions.can(actor, "stats.view") || permissions.can(actor, "usage.view");
+            case "notifications" -> true;
             default -> false;
         };
     }
@@ -355,6 +364,7 @@ public class ListService {
             case "todos" -> todos.findById(id).filter(t -> actor.getTenantId().equals(t.getTenantId()) && actor.getId().equals(t.getAssigneeId())).isPresent();
             case "error-logs" -> permissions.can(actor, "errorlog.view") && errorLogs.findById(id).filter(log -> log.getTenantId() == null || actor.getTenantId().equals(log.getTenantId())).isPresent();
             case "notification-deliveries" -> permissions.can(actor, "notify.manage") && deliveries.findById(id).filter(d -> actor.getTenantId().equals(d.getTenantId())).isPresent();
+            case "notifications" -> messages.findById(id).filter(m -> actor.getId().equals(m.getUserId())).isPresent();
             case "statistics", "usage" -> false;
             default -> false;
         };
@@ -439,6 +449,15 @@ public class ListService {
         if ("todos".equals(list)) {
             throw new ApiException("BATCH_ITEM_REJECTED", "待办由业务处理关闭，不能直接改状态", 422);
         }
+        if ("notifications".equals(list)) {
+            InboxMessage message = messages.findById(id).orElseThrow();
+            if (changes.get("read") != null || "read".equals(String.valueOf(changes.get("status")))) {
+                message.setReadAt(java.time.Instant.now());
+                messages.save(message);
+                return;
+            }
+            throw new ApiException("BATCH_ITEM_REJECTED", "消息只能批量标为已读", 422);
+        }
         if ("error-logs".equals(list) || "notification-deliveries".equals(list) || "statistics".equals(list) || "usage".equals(list)) {
             throw new ApiException("BATCH_ITEM_REJECTED", "该列表的结果由系统产生，不能直接改写", 422);
         }
@@ -517,6 +536,11 @@ public class ListService {
             deliveries.delete(delivery);
             return String.valueOf(id);
         }
+        if ("notifications".equals(list)) {
+            InboxMessage message = messages.findById(id).orElseThrow();
+            messages.delete(message);
+            return String.valueOf(id);
+        }
         if ("statistics".equals(list) || "usage".equals(list)) {
             throw new ApiException("BATCH_ITEM_REJECTED", "统计和使用情况由系统汇总，不能删除源记录", 422);
         }
@@ -538,6 +562,7 @@ public class ListService {
             case "usage" -> throw new ApiException("IMPORT_ROW_INVALID", "使用统计来自登录记录，不能通过导入新增", 422);
             case "error-logs" -> throw new ApiException("IMPORT_ROW_INVALID", "错误日志由系统记录，不能通过导入新增", 422);
             case "notification-deliveries" -> throw new ApiException("IMPORT_ROW_INVALID", "发送记录由系统产生，不能通过导入新增", 422);
+            case "notifications" -> throw new ApiException("IMPORT_ROW_INVALID", "消息由系统产生，不能通过导入新增", 422);
             default -> throw new ApiException("IMPORT_ROW_INVALID", "不支持的列表", 422);
         }
     }

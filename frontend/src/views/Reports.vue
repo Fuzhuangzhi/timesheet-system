@@ -35,6 +35,12 @@
       <label>结束日期</label><input v-model="filters.end_date" type="date" />
       <label>审批状态</label>
       <select v-model="filters.status"><option value="">全部</option><option value="approved">已通过</option><option value="pending">审批中</option><option value="rejected">已驳回</option><option value="draft">草稿</option></select>
+      <label>部门</label>
+      <select v-model="filters.department_id"><option value="">全部部门</option><option v-for="item in departments" :key="item.id" :value="String(item.id)">{{ item.name }}</option></select>
+      <label>项目</label>
+      <select v-model="filters.project_id"><option value="">全部项目</option><option v-for="item in projects" :key="item.id" :value="String(item.id)">{{ item.code }} {{ item.name }}</option></select>
+      <label>人员</label>
+      <select v-model="filters.user_id"><option value="">全部人员</option><option v-for="item in users" :key="item.id" :value="String(item.id)">{{ item.display }}</option></select>
       <h3>显示字段</h3>
       <div v-for="(field, index) in fields" :key="field" class="row">
         <span>{{ field }}</span>
@@ -54,10 +60,12 @@
           <small>{{ row.label }} {{ row.hours }}</small>
         </div>
       </div>
+      <ListToolbar v-if="showTable" list="statistics" :selected="resultSelected" :rows="resultRows" label-key="label" :fields="['label']" @done="preview" />
       <table v-if="showTable">
-        <thead><tr><th>对象</th><th v-for="field in fields" :key="field">{{ field }}</th></tr></thead>
+        <thead><tr><th></th><th>对象</th><th v-for="field in fields" :key="field">{{ field }}</th></tr></thead>
         <tbody>
-          <tr v-for="row in previewRows" :key="row.key">
+          <tr v-for="row in resultRows" :key="row.key">
+            <td><input type="checkbox" :value="row.id" v-model="resultSelected" /></td>
             <td>{{ row.label }}</td>
             <td v-for="field in fields" :key="field">{{ cell(row, field) }}</td>
           </tr>
@@ -79,7 +87,12 @@ const previewRows = ref([])
 const dimension = ref('project')
 const fields = ref(['已通过工时', '审批中工时'])
 const fieldOptions = ['人数', '已通过工时', '人均工时', '审批中工时', '被驳回数']
-const filters = reactive({ start_date: '', end_date: '', status: '' })
+const filters = reactive({ start_date: '', end_date: '', status: '', department_id: '', project_id: '', user_id: '' })
+const departments = ref([])
+const projects = ref([])
+const users = ref([])
+const resultSelected = ref([])
+const resultRows = computed(() => previewRows.value.map(row => ({ ...row, id: Number(row.key) || row.key })))
 const error = ref('')
 const showChart = computed(() => current.value && current.value.display_type !== 'table')
 const showTable = computed(() => !current.value || current.value.display_type === 'table' || current.value.display_type === 'chart_table')
@@ -93,7 +106,7 @@ async function open(item) {
   current.value = { ...item }
   dimension.value = (item.dimensions && item.dimensions[0]) || 'project'
   fields.value = item.fields && item.fields.length ? [...item.fields] : ['已通过工时']
-  Object.assign(filters, { start_date: '', end_date: '', status: '', ...(item.filters || {}) })
+  Object.assign(filters, { start_date: '', end_date: '', status: '', department_id: '', project_id: '', user_id: '', ...(item.filters || {}) })
   await preview()
 }
 function toggleField(field, checked) {
@@ -111,6 +124,9 @@ function payload() {
   if (filters.start_date) clean.start_date = filters.start_date
   if (filters.end_date) clean.end_date = filters.end_date
   if (filters.status) clean.status = filters.status
+  if (filters.department_id) clean.department_id = filters.department_id
+  if (filters.project_id) clean.project_id = filters.project_id
+  if (filters.user_id) clean.user_id = filters.user_id
   return { ...current.value, dimensions: [dimension.value], fields: fields.value, filters: clean }
 }
 async function save() {
@@ -135,6 +151,9 @@ async function preview() {
       if (filters.start_date) query.set('start_date', filters.start_date)
       if (filters.end_date) query.set('end_date', filters.end_date)
       if (filters.status) query.set('status', filters.status)
+      if (filters.department_id) query.set('department_id', filters.department_id)
+      if (filters.project_id) query.set('project_id', filters.project_id)
+      if (filters.user_id) query.set('user_id', filters.user_id)
       previewRows.value = (await api('/api/v1/statistics/' + path + '?' + query)).data || []
       return
     }
@@ -163,5 +182,12 @@ function barHeight(hours) {
   const max = Math.max(...previewRows.value.map(row => Number(row.hours) || 0), 1)
   return Math.max(8, (Number(hours) || 0) / max * 160) + 'px'
 }
-onMounted(() => load().catch(e => { error.value = e.message }))
+onMounted(async () => {
+  try {
+    await load()
+    departments.value = (await api('/api/v1/departments')).data || []
+    projects.value = (await api('/api/v1/projects?page_size=100')).data || []
+    users.value = (await api('/api/v1/directory/users')).data || []
+  } catch (e) { error.value = e.message }
+})
 </script>

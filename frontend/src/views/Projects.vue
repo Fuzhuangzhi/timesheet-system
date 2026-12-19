@@ -3,6 +3,7 @@
     <div class="filters">
       <input v-model="keyword" placeholder="名称或编号" />
       <select v-model="departmentId"><option value="">全部部门</option><option v-for="item in departments" :key="item.id" :value="item.id">{{ item.name }}</option></select>
+      <select v-model="managerId"><option value="">全部负责人</option><option v-for="item in users" :key="item.id" :value="String(item.id)">{{ item.display }}</option></select>
       <select v-model="status"><option value="">全部状态</option><option value="active">进行中</option><option value="closed">已关闭</option></select>
       <button class="primary" @click="openCreate">新建项目</button>
     </div>
@@ -22,9 +23,9 @@
           <td>{{ row.member_count }}</td>
           <td><span class="tag" :class="statusTag(row.status)">{{ statusText(row.status) }}</span></td>
           <td>{{ row.created_by_name }}</td>
-          <td>{{ row.created_at }}</td>
+          <td>{{ formatTime(row.created_at) }}</td>
           <td>{{ row.updated_by_name }}</td>
-          <td>{{ row.updated_at }}</td>
+          <td>{{ formatTime(row.updated_at) }}</td>
           <td>
             <button class="ghost" @click="openEdit(row)">{{ row.status === 'closed' ? '查看' : '编辑' }}</button>
             <button v-if="row.status === 'active'" class="ghost" @click="close(row)">关闭</button>
@@ -70,7 +71,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import ListToolbar from '../components/ListToolbar.vue'
 import { includesText, rows } from '../list'
-import { statusTag, statusText } from '../session'
+import { formatTime, statusTag, statusText } from '../session'
 
 const list = ref([])
 const departments = ref([])
@@ -78,6 +79,7 @@ const users = ref([])
 const selected = ref([])
 const keyword = ref('')
 const departmentId = ref('')
+const managerId = ref('')
 const status = ref('')
 const error = ref('')
 const formError = ref('')
@@ -87,6 +89,7 @@ const readonly = computed(() => form.status === 'closed')
 const visible = computed(() => list.value.filter(row => {
   if (status.value && row.status !== status.value) return false
   if (departmentId.value && String(row.department_id) !== String(departmentId.value)) return false
+  if (managerId.value && !(row.managers || []).some(item => String(item.id) === String(managerId.value))) return false
   return includesText(row.name + row.code, keyword.value)
 }))
 const selectedManagers = computed(() => users.value.filter(item => form.manager_ids.map(String).includes(String(item.id))).map(item => item.display).join('、'))

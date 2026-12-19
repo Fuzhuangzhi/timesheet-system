@@ -17,7 +17,7 @@
     <div class="approval-split">
       <div class="table-wrap">
       <table>
-        <thead><tr><th></th><th>申报人</th><th>项目</th><th>日期</th><th>工时</th><th>标记</th><th>创建人</th><th>创建时间</th><th>更新人</th><th>更新时间</th></tr></thead>
+        <thead><tr><th></th><th>申报人</th><th>项目</th><th>日期</th><th>工时</th><th>等待</th><th>标记</th><th>创建人</th><th>创建时间</th><th>更新人</th><th>更新时间</th></tr></thead>
         <tbody>
           <tr v-for="row in visible" :key="row.id" @click="open(row)">
             <td><input type="checkbox" :value="row.id" v-model="selected" @click.stop /></td>
@@ -25,14 +25,16 @@
             <td>{{ row.project_name }}</td>
             <td>{{ row.work_date }}</td>
             <td>{{ row.hours }}</td>
+            <td>{{ row.wait_text || '' }}{{ row.is_overdue && row.overdue_text ? '，超时 ' + row.overdue_text : '' }}</td>
             <td>
               <span v-if="row.is_overdue" class="tag red">超时</span>
+              <span v-if="row.transferred" class="tag yellow">转交</span>
               <span v-if="row.pending_assignee" class="tag red">待指定审批人</span>
             </td>
             <td>{{ row.created_by_name }}</td>
-            <td>{{ row.created_at }}</td>
+            <td>{{ formatTime(row.created_at) }}</td>
             <td>{{ row.updated_by_name }}</td>
-            <td>{{ row.updated_at }}</td>
+            <td>{{ formatTime(row.updated_at) }}</td>
           </tr>
         </tbody>
       </table>
@@ -59,6 +61,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api, download } from '../api'
 import ListToolbar from '../components/ListToolbar.vue'
 import { includesText } from '../list'
+import { formatTime } from '../session'
 
 const tab = ref('pending')
 const pending = ref([])

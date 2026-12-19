@@ -35,6 +35,7 @@
           <option value="by_date">按日期趋势</option>
           <option value="status_counts">审批状态分布</option>
           <option value="overdue">审批超时</option>
+          <option value="unreported">未申报人员</option>
         </select>
       </div>
       <p v-if="error" class="error">{{ error }}</p>
@@ -66,7 +67,8 @@ const library = [
   { type: 'pie', title: '饼图', source: 'by_project' },
   { type: 'rank', title: '排行榜', source: 'by_user' },
   { type: 'table', title: '明细列表', source: 'by_user' },
-  { type: 'overdue', title: '审批超时列表', source: 'overdue' }
+  { type: 'overdue', title: '审批超时列表', source: 'overdue' },
+  { type: 'table', title: '未申报人员', source: 'unreported' }
 ]
 
 async function load() { dashboards.value = (await api('/api/v1/dashboards')).data || [] }

@@ -3,7 +3,8 @@
     <div class="filters">
       <input v-model="keyword" placeholder="姓名、昵称或登录账号" />
       <select v-model="departmentId"><option value="">全部部门</option><option v-for="item in departments" :key="item.id" :value="String(item.id)">{{ item.name }}</option></select>
-      <select v-model="status"><option value="">全部状态</option><option value="active">启用</option><option value="disabled">已停用</option></select>
+      <select v-model="roleId"><option value="">全部角色</option><option v-for="item in roles" :key="item.id" :value="String(item.id)">{{ item.name }}</option></select>
+      <select v-model="status"><option value="">全部状态</option><option value="active">启用</option><option value="disabled">已停用</option><option value="must_change">首次登录需改密码</option></select>
       <button class="primary" @click="openCreate">新增用户</button>
       <input v-model="deptName" placeholder="新部门名称" />
       <button class="ghost" @click="addDepartment">新增部门</button>
@@ -21,12 +22,12 @@
           <td>{{ row.login_name }}</td>
           <td>{{ deptNameOf(row.department_id) }}</td>
           <td>{{ roleNames(row.role_ids) }}</td>
-          <td>{{ row.status === 'disabled' ? '已停用' : '启用' }}{{ row.locked ? ' / 已锁定' : '' }}</td>
-          <td>{{ row.last_login_at }}</td>
+          <td>{{ statusTextOf(row) }}</td>
+          <td>{{ formatTime(row.last_login_at) }}</td>
           <td>{{ row.created_by_name }}</td>
-          <td>{{ row.created_at }}</td>
+          <td>{{ formatTime(row.created_at) }}</td>
           <td>{{ row.updated_by_name }}</td>
-          <td>{{ row.updated_at }}</td>
+          <td>{{ formatTime(row.updated_at) }}</td>
           <td>
             <button class="ghost" @click="openEdit(row)">编辑</button>
             <button class="ghost" @click="toggle(row)">{{ row.status === 'disabled' ? '启用' : '停用' }}</button>
@@ -47,6 +48,7 @@
       <label>手机号</label><input v-model="form.phone" />
       <label>微信 OpenID</label><input v-model="form.wechat_openid" />
       <label>企业微信账号</label><input v-model="form.wecom_userid" />
+      <p class="muted">绑定情况：手机号 {{ form.phone ? '已绑定' : '未绑定' }}，微信 {{ form.wechat_openid ? '已绑定' : '未绑定' }}，企业微信 {{ form.wecom_userid ? '已绑定' : '未绑定' }}。飞书绑定本次未接入真实通道。</p>
       <label>角色</label>
       <select multiple v-model="form.role_ids"><option v-for="item in roles" :key="item.id" :value="item.id">{{ item.name }}</option></select>
       <p v-if="formError" class="error">{{ formError }}</p>
@@ -65,6 +67,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import ListToolbar from '../components/ListToolbar.vue'
 import { includesText, rows } from '../list'
+import { formatTime } from '../session'
 
 const list = ref([])
 const departments = ref([])
@@ -72,6 +75,7 @@ const roles = ref([])
 const selected = ref([])
 const keyword = ref('')
 const departmentId = ref('')
+const roleId = ref('')
 const status = ref('')
 const deptName = ref('')
 const error = ref('')
@@ -79,13 +83,21 @@ const formError = ref('')
 const drawer = ref(false)
 const form = reactive({ id: null, login_name: '', name: '', nickname: '', employee_no: '', department_id: '', email: '', phone: '', wechat_openid: '', wecom_userid: '', role_ids: [] })
 const visible = computed(() => list.value.filter(row => {
-  if (status.value && row.status !== status.value) return false
+  if (status.value === 'must_change' && !row.must_change_password) return false
+  if (status.value && status.value !== 'must_change' && row.status !== status.value) return false
   if (departmentId.value && String(row.department_id) !== departmentId.value) return false
+  if (roleId.value && !(row.role_ids || []).map(String).includes(roleId.value)) return false
   return includesText([row.name, row.nickname, row.login_name, row.employee_no].join(' '), keyword.value)
 }))
 
 function deptNameOf(id) { return departments.value.find(item => item.id === id)?.name || '' }
 function roleNames(ids) { return roles.value.filter(item => (ids || []).includes(item.id)).map(item => item.name).join('、') }
+function statusTextOf(row) {
+  const parts = [row.status === 'disabled' ? '已停用' : '启用']
+  if (row.must_change_password) parts.push('首次登录需改密码')
+  if (row.locked) parts.push('已锁定')
+  return parts.join(' / ')
+}
 
 async function load() {
   error.value = ''

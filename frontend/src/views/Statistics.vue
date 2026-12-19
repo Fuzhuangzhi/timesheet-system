@@ -4,6 +4,8 @@
       <input v-model="start" type="date" />
       <input v-model="end" type="date" />
       <select v-model="group"><option value="user">按人员</option><option value="project">按项目</option><option value="department">按部门</option><option value="date">按日期</option></select>
+      <select v-model="departmentId"><option value="">全部部门</option><option v-for="item in departments" :key="item.id" :value="String(item.id)">{{ item.name }}</option></select>
+      <select v-model="projectId"><option value="">全部项目</option><option v-for="item in projects" :key="item.id" :value="String(item.id)">{{ item.code }} {{ item.name }}</option></select>
       <label><input type="checkbox" v-model="includePending" /> 包含审批中</label>
       <button class="ghost" @click="load">查询</button>
     </div>
@@ -33,8 +35,12 @@ import ListToolbar from '../components/ListToolbar.vue'
 const start = ref('')
 const end = ref('')
 const group = ref('user')
+const departmentId = ref('')
+const projectId = ref('')
 const includePending = ref(false)
 const list = ref([])
+const departments = ref([])
+const projects = ref([])
 const selected = ref([])
 const error = ref('')
 const tableRows = computed(() => list.value.map(row => ({ ...row, id: Number(row.key) || row.key })))
@@ -45,7 +51,15 @@ async function load() {
   const query = new URLSearchParams({ include_pending: String(includePending.value) })
   if (start.value) query.set('start_date', start.value)
   if (end.value) query.set('end_date', end.value)
+  if (departmentId.value) query.set('department_id', departmentId.value)
+  if (projectId.value) query.set('project_id', projectId.value)
   try { list.value = (await api('/api/v1/statistics/' + path + '?' + query)).data || [] } catch (e) { error.value = e.message }
 }
-onMounted(load)
+onMounted(async () => {
+  try {
+    departments.value = (await api('/api/v1/departments')).data || []
+    projects.value = (await api('/api/v1/projects?page_size=100')).data || []
+  } catch (e) { error.value = e.message }
+  await load()
+})
 </script>

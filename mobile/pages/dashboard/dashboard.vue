@@ -9,6 +9,8 @@
       <text>已通过工时 {{ approved }}</text>
       <view v-for="row in detail.by_project || []" :key="row.key" class="card">{{ row.label }} {{ row.hours }}</view>
       <text>审批超时 {{ (detail.overdue || []).length }}</text>
+      <text>今日未申报 {{ (detail.unreported || []).length }}</text>
+      <view v-for="row in detail.unreported || []" :key="row.id" class="card">{{ row.label }}</view>
     </view>
     <text class="error">{{ error }}</text>
   </view>

@@ -118,6 +118,24 @@ public class PermissionService {
         return List.of();
     }
 
+    public boolean canViewUser(AppUser actor, AppUser target) {
+        if (target == null || !actor.getTenantId().equals(target.getTenantId())) return false;
+        if (hasAll(actor) || actor.getId().equals(target.getId())) return true;
+        for (Role role : activeRoles(actor)) {
+            if (List.of("department", "department_and_children", "specified_departments").contains(role.getDataScope())) {
+                if (target.getDepartmentId() != null && departmentIds(actor, role).contains(target.getDepartmentId())) return true;
+            }
+            if ("managed_projects".equals(role.getDataScope()) || "self".equals(role.getDataScope())) {
+                boolean related = projects.findAll().stream()
+                        .filter(project -> actor.getTenantId().equals(project.getTenantId()))
+                        .filter(project -> isManager(actor.getId(), project.getId()) || ("self".equals(role.getDataScope()) && isMember(actor.getId(), project.getId())))
+                        .anyMatch(project -> isManager(target.getId(), project.getId()) || isMember(target.getId(), project.getId()));
+                if (related) return true;
+            }
+        }
+        return false;
+    }
+
     public boolean canViewTimesheet(AppUser actor, com.timesheet.domain.Timesheet sheet) {
         if (!actor.getTenantId().equals(sheet.getTenantId())) return false;
         if (hasAll(actor) || actor.getId().equals(sheet.getUserId())) return true;

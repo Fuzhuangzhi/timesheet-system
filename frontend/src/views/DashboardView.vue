@@ -7,6 +7,15 @@
     <div v-for="(widget, index) in widgets" :key="index" class="panel" style="margin-top:12px">
       <h3>{{ widget.title }}</h3>
       <div v-if="widget.type === 'metric'" class="stat"><strong>{{ metric(widget) }}</strong></div>
+      <div v-else-if="widget.source === 'unreported'">
+        <p class="stat"><strong>{{ (data.unreported || []).length }}</strong> 人今日未申报</p>
+        <table>
+          <thead><tr><th>人员</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr v-for="row in data.unreported || []" :key="row.id"><td>{{ row.label }}</td><td>{{ row.status }}</td></tr>
+          </tbody>
+        </table>
+      </div>
       <div v-else-if="widget.type === 'bar' || widget.type === 'line' || widget.type === 'pie'" class="bars">
         <div v-for="row in series(widget)" :key="row.key" class="bar-item">
           <span :style="{ height: height(series(widget), row.hours) }" :title="row.label + ' ' + row.hours"></span>
@@ -41,6 +50,7 @@ function series(widget) {
   if (widget.source === 'by_user' || widget.type === 'rank') return data.value.by_user || []
   if (widget.source === 'by_department') return data.value.by_department || []
   if (widget.source === 'overdue' || widget.type === 'overdue') return data.value.overdue || []
+  if (widget.source === 'unreported') return data.value.unreported || []
   if (widget.source === 'by_date') return data.value.by_date || []
   if (widget.source === 'status_counts') {
     return Object.entries(data.value.status_counts || {}).map(([key, value]) => ({ key, label: key, hours: value }))
@@ -49,6 +59,7 @@ function series(widget) {
 }
 function metric(widget) {
   if (widget.source === 'overdue') return (data.value.overdue || []).length
+  if (widget.source === 'unreported') return (data.value.unreported || []).length
   return (data.value.by_project || []).reduce((sum, row) => sum + Number(row.hours || 0), 0)
 }
 function height(rows, hours) {

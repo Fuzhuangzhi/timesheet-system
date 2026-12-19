@@ -23,12 +23,12 @@
           <td><span class="tag" :class="row.is_overdue ? 'red' : 'yellow'">{{ typeText(row.type) }}</span></td>
           <td>{{ row.timesheet?.project_code }} {{ row.timesheet?.project_name }}</td>
           <td>{{ row.timesheet?.user_name }}</td>
-          <td>{{ row.timesheet?.submitted_at || row.created_at }}</td>
-          <td>{{ row.is_overdue ? '已超时' : '处理中' }}</td>
+          <td>{{ formatTime(row.timesheet?.submitted_at || row.created_at) }}</td>
+          <td :class="{ error: row.is_overdue }">{{ row.wait_text || '处理中' }}{{ row.is_overdue && row.overdue_text ? '，超时 ' + row.overdue_text : '' }}</td>
           <td>{{ row.timesheet?.created_by_name }}</td>
-          <td>{{ row.created_at }}</td>
+          <td>{{ formatTime(row.created_at) }}</td>
           <td>{{ row.timesheet?.updated_by_name }}</td>
-          <td>{{ row.timesheet?.updated_at }}</td>
+          <td>{{ formatTime(row.timesheet?.updated_at) }}</td>
           <td><button class="ghost" @click="open(row)">{{ actionText(row.type) }}</button></td>
         </tr>
       </tbody>
@@ -42,6 +42,7 @@ import { useRouter } from 'vue-router'
 import { api } from '../api'
 import ListToolbar from '../components/ListToolbar.vue'
 import { includesText } from '../list'
+import { formatTime } from '../session'
 
 const router = useRouter()
 const rows = ref([])

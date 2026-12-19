@@ -10,7 +10,7 @@
     </view>
     <view v-for="item in rows" :key="item.id + '-' + (item.acted_at || '')" class="card">
       <text>{{ item.user_name }} {{ item.project_name }} {{ item.hours }} 小时</text>
-      <text :class="{ overdue: item.is_overdue }">{{ item.is_overdue ? '超时' : item.status }}</text>
+      <text :class="{ overdue: item.is_overdue }">{{ item.wait_text || item.status }}{{ item.is_overdue ? ' 超时' : '' }}{{ item.transferred ? ' 转交' : '' }}</text>
       <text class="muted">创建 {{ item.created_by_name }} {{ item.created_at }}</text>
       <view v-if="tab === 'pending'">
         <button @click="approve(item.id)">通过</button>

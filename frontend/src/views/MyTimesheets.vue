@@ -20,9 +20,9 @@
           <td>{{ row.hours }}</td>
           <td><span class="tag" :class="statusTag(row.status)">{{ statusText(row.status) }}</span></td>
           <td>{{ row.created_by_name }}</td>
-          <td>{{ row.created_at }}</td>
+          <td>{{ formatTime(row.created_at) }}</td>
           <td>{{ row.updated_by_name }}</td>
-          <td>{{ row.updated_at }}</td>
+          <td>{{ formatTime(row.updated_at) }}</td>
           <td>
             <button v-if="row.status === 'draft' || row.status === 'rejected'" class="ghost" @click="submit(row.id)">提交</button>
             <button v-if="row.status === 'pending'" class="ghost" @click="withdraw(row.id)">撤回</button>
@@ -39,7 +39,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import ListToolbar from '../components/ListToolbar.vue'
 import { includesText, inRange, rows } from '../list'
-import { currentUser, statusTag, statusText } from '../session'
+import { currentUser, formatTime, statusTag, statusText } from '../session'
 
 const list = ref([])
 const selected = ref([])

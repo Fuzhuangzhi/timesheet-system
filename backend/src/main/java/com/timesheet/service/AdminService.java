@@ -28,6 +28,7 @@ import com.timesheet.domain.Tenant;
 import com.timesheet.domain.Timesheet;
 import com.timesheet.domain.TodoItem;
 import com.timesheet.domain.UserRole;
+import com.timesheet.web.RequestStats;
 import com.timesheet.repo.AppUserRepository;
 import com.timesheet.repo.ApprovalFlowRepository;
 import com.timesheet.repo.ApprovalFlowVersionRepository;
@@ -64,12 +65,15 @@ import java.lang.management.ManagementFactory;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -106,6 +110,7 @@ public class AdminService {
     private final SeedService seed;
     private final PasswordEncoder encoder;
     private final EntityManager em;
+    private final RequestStats requestStats;
 
     public AdminService(TenantRepository tenants, AppUserRepository users, RoleRepository roles, UserRoleRepository userRoles,
                         DepartmentRepository departments, ProjectRepository projects, TimesheetRepository timesheets,
@@ -116,7 +121,7 @@ public class AdminService {
                         MonitorSampleRepository samples, DashboardRepository dashboards, ReportSchemeRepository reports,
                         StorageTypeRepository storageTypes, StorageConfigRepository storageConfigs, AttachmentRepository attachments,
                         SystemSettingRepository settings, PermissionService permissions, WorkService work, WorkflowService workflow,
-                        AuditService audit, SeedService seed, PasswordEncoder encoder, EntityManager em) {
+                        AuditService audit, SeedService seed, PasswordEncoder encoder, EntityManager em, RequestStats requestStats) {
         this.tenants = tenants;
         this.users = users;
         this.roles = roles;
@@ -149,6 +154,7 @@ public class AdminService {
         this.seed = seed;
         this.encoder = encoder;
         this.em = em;
+        this.requestStats = requestStats;
     }
 
     public List<Map<String, Object>> tenants() {
@@ -405,7 +411,9 @@ public class AdminService {
             Map<String, Object> view = work.timesheetView(sheet);
             view.put("task_id", task.getId());
             view.put("due_at", task.getDueAt());
-            view.put("is_overdue", Boolean.TRUE.equals(sheet.getOverdue()));
+            view.put("is_overdue", Boolean.TRUE.equals(sheet.getOverdue()) || (task.getDueAt() != null && Instant.now().isAfter(task.getDueAt())));
+            view.put("transferred", Boolean.TRUE.equals(task.getTransferred()));
+            putWait(view, sheet.getSubmittedAt() == null ? task.getCreatedAt() : sheet.getSubmittedAt(), task.getDueAt());
             rows.add(view);
         }
         return rows;
@@ -484,7 +492,20 @@ public class AdminService {
                     map.put("target_id", t.getTargetId());
                     map.put("is_overdue", Boolean.TRUE.equals(t.getOverdue()));
                     map.put("created_at", t.getCreatedAt());
-                    timesheets.findById(t.getTargetId()).ifPresent(sheet -> map.put("timesheet", work.timesheetView(sheet)));
+                    Instant start = t.getCreatedAt();
+                    Instant due = null;
+                    Timesheet sheet = timesheets.findById(t.getTargetId()).orElse(null);
+                    if (sheet != null) {
+                        map.put("timesheet", work.timesheetView(sheet));
+                        if (sheet.getSubmittedAt() != null) start = sheet.getSubmittedAt();
+                    }
+                    for (ApprovalTask task : tasks.findAll()) {
+                        if (t.getTargetId() != null && t.getTargetId().equals(task.getTimesheetId()) && "pending".equals(task.getStatus())) {
+                            due = task.getDueAt();
+                            break;
+                        }
+                    }
+                    putWait(map, start, due);
                     return map;
                 }).toList();
     }
@@ -739,17 +760,23 @@ public class AdminService {
         permissions.assertCan(actor, "errorlog.view");
         return errorLogs.findAll().stream()
                 .filter(log -> log.getTenantId() == null || actor.getTenantId().equals(log.getTenantId()))
-                .map(log -> {
-                    Map<String, Object> map = new LinkedHashMap<>();
-                    map.put("id", log.getId());
-                    map.put("request_id", log.getRequestId());
-                    map.put("method", log.getMethod());
-                    map.put("path", log.getPath());
-                    map.put("message", log.getMessage());
-                    map.put("status_code", log.getStatusCode());
-                    map.put("created_at", log.getCreatedAt());
-                    return map;
-                }).toList();
+                .map(this::errorLogView)
+                .toList();
+    }
+
+    public Map<String, Object> errorLogSummary(AppUser actor) {
+        permissions.assertCan(actor, "errorlog.view");
+        List<ErrorLog> logs = errorLogs.findAll().stream()
+                .filter(log -> log.getTenantId() == null || actor.getTenantId().equals(log.getTenantId()))
+                .toList();
+        long calls = requestStats.calls();
+        long errors = logs.size();
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("call_count", calls);
+        map.put("error_count", errors);
+        map.put("error_rate", calls == 0 ? 0 : Math.round(errors * 1000.0 / calls) / 10.0);
+        map.put("last_error_at", logs.stream().map(ErrorLog::getCreatedAt).filter(v -> v != null).max(Instant::compareTo).orElse(null));
+        return map;
     }
 
     public Map<String, Object> errorLog(AppUser actor, Long id) {
@@ -758,15 +785,9 @@ public class AdminService {
         if (log.getTenantId() != null && !actor.getTenantId().equals(log.getTenantId())) {
             throw new ApiException("NOT_FOUND", "错误日志不存在", 404);
         }
-        Map<String, Object> map = new LinkedHashMap<>();
-        map.put("id", log.getId());
-        map.put("request_id", log.getRequestId());
-        map.put("method", log.getMethod());
-        map.put("path", log.getPath());
-        map.put("params", log.getParams());
-        map.put("message", log.getMessage());
+        Map<String, Object> map = errorLogView(log);
+        map.put("params", maskParams(log.getParams()));
         map.put("stack", log.getStack());
-        map.put("status_code", log.getStatusCode());
         return map;
     }
 
@@ -780,7 +801,11 @@ public class AdminService {
 
     public List<Map<String, Object>> monitorHistory(AppUser actor) {
         permissions.assertCan(actor, "monitor.view");
-        return samples.findAll().stream().map(this::sampleView).toList();
+        Instant since = Instant.now().minus(Duration.ofHours(1));
+        return samples.findAll().stream()
+                .filter(sample -> sample.getSampledAt() == null || !sample.getSampledAt().isBefore(since))
+                .map(this::sampleView)
+                .toList();
     }
 
     public List<Map<String, Object>> notifications(AppUser actor) {
@@ -791,6 +816,8 @@ public class AdminService {
                     map.put("id", m.getId());
                     map.put("title", m.getTitle());
                     map.put("content", m.getContent());
+                    map.put("event", m.getEvent());
+                    map.put("timesheet_id", m.getTimesheetId());
                     map.put("read_at", m.getReadAt());
                     map.put("created_at", m.getCreatedAt());
                     return map;
@@ -836,11 +863,70 @@ public class AdminService {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("id", d.getId());
             map.put("channel", d.getChannel());
+            map.put("event", d.getEvent());
             map.put("status", d.getStatus());
             map.put("error_message", d.getErrorMessage());
+            map.put("retry_count", d.getRetryCount() == null ? 0 : d.getRetryCount());
+            map.put("user_id", d.getUserId());
+            users.findById(d.getUserId() == null ? -1L : d.getUserId()).ifPresent(user -> {
+                map.put("user_name", user.getName());
+                map.put("user_login", user.getLoginName());
+            });
+            map.put("notification_id", d.getNotificationId());
+            if (d.getNotificationId() != null) {
+                messages.findById(d.getNotificationId()).ifPresent(message -> {
+                    map.put("title", message.getTitle());
+                    map.put("timesheet_id", message.getTimesheetId());
+                });
+            }
             map.put("sent_at", d.getSentAt());
+            map.put("created_at", d.getCreatedAt());
             return map;
         }).toList();
+    }
+
+    public Map<String, Object> deliverySummary(AppUser actor) {
+        permissions.assertCan(actor, "notify.manage");
+        LocalDate today = LocalDate.now();
+        int sent = 0;
+        int success = 0;
+        int failed = 0;
+        for (NotificationDelivery delivery : deliveries.findAll()) {
+            if (!actor.getTenantId().equals(delivery.getTenantId())) continue;
+            Instant when = delivery.getSentAt() == null ? delivery.getCreatedAt() : delivery.getSentAt();
+            if (when == null || !today.equals(when.atZone(java.time.ZoneId.systemDefault()).toLocalDate())) continue;
+            sent++;
+            if ("failed".equals(delivery.getStatus())) failed++;
+            else success++;
+        }
+        long enabledChannels = channels.findAll().stream()
+                .filter(c -> actor.getTenantId().equals(c.getTenantId()) && Boolean.TRUE.equals(c.getEnabled()))
+                .count();
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("today_sent", sent);
+        map.put("today_success", success);
+        map.put("today_failed", failed);
+        map.put("enabled_channels", enabledChannels);
+        return map;
+    }
+
+    @Transactional
+    public Map<String, Object> retryDeliveries(AppUser actor, List<Long> ids) {
+        permissions.assertCan(actor, "notify.manage");
+        int retried = 0;
+        int skipped = 0;
+        if (ids != null) {
+            for (Long id : ids) {
+                NotificationDelivery delivery = deliveries.findById(id).orElse(null);
+                if (delivery == null || !actor.getTenantId().equals(delivery.getTenantId()) || !"failed".equals(delivery.getStatus())) {
+                    skipped++;
+                    continue;
+                }
+                retryDelivery(actor, id);
+                retried++;
+            }
+        }
+        return Map.of("retried", retried, "skipped", skipped);
     }
 
     @Transactional
@@ -910,7 +996,32 @@ public class AdminService {
                 .filter(sheet -> actor.getTenantId().equals(sheet.getTenantId()) && permissions.canViewTimesheet(actor, sheet))
                 .forEach(sheet -> status.put(sheet.getStatus(), status.getOrDefault(sheet.getStatus(), 0) + 1));
         data.put("status_counts", status);
+        data.put("unreported", unreportedUsers(actor, LocalDate.now()));
         return data;
+    }
+
+    private List<Map<String, Object>> unreportedUsers(AppUser actor, LocalDate day) {
+        Set<Long> reported = new HashSet<>();
+        timesheets.findAll().stream()
+                .filter(sheet -> actor.getTenantId().equals(sheet.getTenantId()) && day.equals(sheet.getWorkDate()))
+                .filter(sheet -> !"draft".equals(sheet.getStatus()))
+                .forEach(sheet -> reported.add(sheet.getUserId()));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (AppUser user : users.findAll()) {
+            if (!actor.getTenantId().equals(user.getTenantId()) || !"active".equals(user.getStatus())) continue;
+            if (!permissions.canViewUser(actor, user) || reported.contains(user.getId())) continue;
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("id", user.getId());
+            map.put("key", String.valueOf(user.getId()));
+            map.put("label", user.getName() + " / " + user.getLoginName());
+            map.put("user_name", user.getName());
+            map.put("login_name", user.getLoginName());
+            map.put("department_id", user.getDepartmentId());
+            map.put("status", "未申报");
+            map.put("hours", 0);
+            rows.add(map);
+        }
+        return rows;
     }
 
     @Transactional
@@ -1217,6 +1328,10 @@ public class AdminService {
         map.put("wecom_userid", user.getWecomUserid());
         map.put("status", user.getStatus());
         map.put("locked", Boolean.TRUE.equals(user.getLocked()));
+        map.put("must_change_password", Boolean.TRUE.equals(user.getMustChangePassword()));
+        map.put("phone_bound", user.getPhone() != null && !user.getPhone().isBlank());
+        map.put("wechat_bound", user.getWechatOpenid() != null && !user.getWechatOpenid().isBlank());
+        map.put("wecom_bound", user.getWecomUserid() != null && !user.getWecomUserid().isBlank());
         map.put("last_login_at", user.getLastLoginAt());
         map.put("role_ids", userRoles.findAll().stream().filter(link -> user.getId().equals(link.getUserId())).map(UserRole::getRoleId).toList());
         work.auditFields(map, user.getCreatedBy(), user.getUpdatedBy(), user.getCreatedAt(), user.getUpdatedAt());
@@ -1333,7 +1448,88 @@ public class AdminService {
         map.put("disk_percent", sample.getDiskPercent());
         map.put("db_storage_bytes", sample.getDbStorageBytes());
         map.put("db_connections", sample.getDbConnections());
+        map.put("services", serviceStatus());
         return map;
+    }
+
+    private List<Map<String, Object>> serviceStatus() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        rows.add(serviceRow("Web 服务", "正常", "接口进程正在运行"));
+        String dbStatus = "正常";
+        String dbNote = "数据库可查询";
+        try {
+            em.createNativeQuery("select 1").getSingleResult();
+        } catch (Exception ex) {
+            dbStatus = "异常";
+            dbNote = "数据库查询失败";
+        }
+        rows.add(serviceRow("数据库", dbStatus, dbNote));
+        boolean storageOk = storageConfigs.findAll().stream()
+                .filter(c -> Boolean.TRUE.equals(c.getActive()))
+                .anyMatch(c -> c.getBasePath() != null && Files.isDirectory(Path.of(c.getBasePath())));
+        rows.add(serviceRow("附件存储", storageOk ? "正常" : "异常", storageOk ? "当前本地目录可访问" : "当前启用的本地目录不可访问"));
+        long failed = deliveries.findAll().stream().filter(d -> "failed".equals(d.getStatus())).count();
+        rows.add(serviceRow("通知队列", failed == 0 ? "正常" : "有失败", failed == 0 ? "没有待处理的失败发送" : "失败发送 " + failed + " 条，可在通知设置中重试"));
+        rows.add(serviceRow("定时任务", "正常", "审批超时扫描按分钟执行"));
+        return rows;
+    }
+
+    private Map<String, Object> serviceRow(String name, String status, String note) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("name", name);
+        map.put("status", status);
+        map.put("note", note);
+        return map;
+    }
+
+    private Map<String, Object> errorLogView(ErrorLog log) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("id", log.getId());
+        map.put("request_id", log.getRequestId());
+        map.put("method", log.getMethod());
+        map.put("path", log.getPath());
+        map.put("level", log.getLevel());
+        map.put("message", log.getMessage());
+        map.put("status_code", log.getStatusCode());
+        map.put("user_id", log.getUserId());
+        if (log.getUserId() != null) {
+            users.findById(log.getUserId()).ifPresent(user -> {
+                map.put("user_name", user.getName());
+                map.put("user_login", user.getLoginName());
+            });
+        }
+        map.put("client", log.getClient());
+        map.put("ip", log.getIp());
+        map.put("duration_ms", log.getDurationMs());
+        map.put("created_at", log.getCreatedAt());
+        return map;
+    }
+
+    private String maskParams(String raw) {
+        if (raw == null) return null;
+        return raw.replaceAll("(?i)(password|token|secret)=([^&]*)", "$1=***");
+    }
+
+    private void putWait(Map<String, Object> map, Instant start, Instant due) {
+        Instant now = Instant.now();
+        long waitMinutes = start == null ? 0 : Math.max(0, Duration.between(start, now).toMinutes());
+        map.put("wait_minutes", waitMinutes);
+        map.put("wait_text", formatMinutes(waitMinutes));
+        if (due != null && now.isAfter(due)) {
+            long overdueMinutes = Math.max(0, Duration.between(due, now).toMinutes());
+            map.put("overdue_minutes", overdueMinutes);
+            map.put("overdue_text", formatMinutes(overdueMinutes));
+        } else {
+            map.put("overdue_minutes", 0);
+            map.put("overdue_text", "");
+        }
+    }
+
+    private String formatMinutes(long minutes) {
+        long hours = minutes / 60;
+        long rest = minutes % 60;
+        if (hours <= 0) return rest + " 分钟";
+        return hours + " 小时 " + rest + " 分钟";
     }
 
     private boolean match(String expected, String actual) {

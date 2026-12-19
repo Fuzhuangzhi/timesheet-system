@@ -8,7 +8,7 @@
     <view v-for="item in rows" :key="item.id" class="card" @click="open(item)">
       <text>{{ typeText(item.type) }}</text>
       <text>{{ item.timesheet && item.timesheet.project_name }} {{ item.timesheet && item.timesheet.user_name }}</text>
-      <text :class="{ overdue: item.is_overdue }">{{ item.is_overdue ? '已超时' : '待处理' }}</text>
+      <text :class="{ overdue: item.is_overdue }">等待 {{ item.wait_text || '' }}{{ item.is_overdue && item.overdue_text ? '，超时 ' + item.overdue_text : '' }}</text>
       <text class="muted">{{ item.created_at }}</text>
     </view>
   </view>

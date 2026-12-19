@@ -54,6 +54,12 @@ export function statusTag(status) {
   return 'gray'
 }
 
+export function formatTime(value) {
+  if (!value) return ''
+  const text = String(value).replace('T', ' ')
+  return text.length >= 16 ? text.slice(0, 16) : text
+}
+
 export function statusText(status) {
   return ({
     draft: '草稿', pending: '审批中', approved: '已通过', rejected: '已驳回',
