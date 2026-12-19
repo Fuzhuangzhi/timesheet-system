@@ -60,6 +60,7 @@ public class WorkflowService {
     private final NotificationDeliveryRepository deliveries;
     private final PermissionService permissions;
     private final AuditService audit;
+    private final ChannelDispatchService dispatcher;
     private final ObjectMapper mapper = new ObjectMapper();
 
     public WorkflowService(ApprovalFlowRepository flows, ApprovalFlowVersionRepository versions, ApprovalTaskRepository tasks,
@@ -67,7 +68,8 @@ public class WorkflowService {
                            ProjectManagerRepository managers, AppUserRepository users, DepartmentRepository departments,
                            RoleRepository roles, UserRoleRepository userRoles, TodoItemRepository todos,
                            InboxMessageRepository messages, NotificationChannelRepository channels,
-                           NotificationDeliveryRepository deliveries, PermissionService permissions, AuditService audit) {
+                           NotificationDeliveryRepository deliveries, PermissionService permissions, AuditService audit,
+                           ChannelDispatchService dispatcher) {
         this.flows = flows;
         this.versions = versions;
         this.tasks = tasks;
@@ -85,6 +87,7 @@ public class WorkflowService {
         this.deliveries = deliveries;
         this.permissions = permissions;
         this.audit = audit;
+        this.dispatcher = dispatcher;
     }
 
     @Transactional
@@ -552,18 +555,9 @@ public class WorkflowService {
             delivery.setChannel(channel.getChannel());
             delivery.setRetryCount(0);
             delivery.setSentAt(Instant.now());
-            if ("in_app".equals(channel.getChannel())) {
-                delivery.setStatus("success");
-            } else if ("local".equals(channel.getDriver())) {
-                delivery.setStatus("simulated");
-                delivery.setErrorMessage("本地模拟发送，未连接真实渠道");
-            } else if (channel.getConfigEncrypted() == null || channel.getConfigEncrypted().isBlank()) {
-                delivery.setStatus("failed");
-                delivery.setErrorMessage("未配置客户密钥，未向真实渠道发送");
-            } else {
-                delivery.setStatus("failed");
-                delivery.setErrorMessage("真实渠道发送需在部署环境配置后验证，本次未假装成功");
-            }
+            ChannelDispatchService.Result result = dispatcher.send(channel, user, title, content);
+            delivery.setStatus(result.status());
+            delivery.setErrorMessage(result.error());
             deliveries.save(delivery);
         }
     }

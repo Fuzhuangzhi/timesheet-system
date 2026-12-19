@@ -111,6 +111,8 @@ public class AdminService {
     private final PasswordEncoder encoder;
     private final EntityManager em;
     private final RequestStats requestStats;
+    private final StorageService storage;
+    private final ChannelDispatchService dispatcher;
 
     public AdminService(TenantRepository tenants, AppUserRepository users, RoleRepository roles, UserRoleRepository userRoles,
                         DepartmentRepository departments, ProjectRepository projects, TimesheetRepository timesheets,
@@ -121,7 +123,8 @@ public class AdminService {
                         MonitorSampleRepository samples, DashboardRepository dashboards, ReportSchemeRepository reports,
                         StorageTypeRepository storageTypes, StorageConfigRepository storageConfigs, AttachmentRepository attachments,
                         SystemSettingRepository settings, PermissionService permissions, WorkService work, WorkflowService workflow,
-                        AuditService audit, SeedService seed, PasswordEncoder encoder, EntityManager em, RequestStats requestStats) {
+                        AuditService audit, SeedService seed, PasswordEncoder encoder, EntityManager em, RequestStats requestStats,
+                        StorageService storage, ChannelDispatchService dispatcher) {
         this.tenants = tenants;
         this.users = users;
         this.roles = roles;
@@ -155,6 +158,8 @@ public class AdminService {
         this.encoder = encoder;
         this.em = em;
         this.requestStats = requestStats;
+        this.storage = storage;
+        this.dispatcher = dispatcher;
     }
 
     public List<Map<String, Object>> tenants() {
@@ -841,7 +846,8 @@ public class AdminService {
             map.put("enabled", c.getEnabled());
             map.put("driver", c.getDriver());
             map.put("configured", c.getConfigEncrypted() != null && !c.getConfigEncrypted().isBlank());
-            map.put("note", "local".equals(c.getDriver()) ? "本地模拟，未连接真实渠道" : "真实渠道需客户密钥");
+            map.put("note", "local".equals(c.getDriver()) ? "本地模拟，未连接真实渠道"
+                    : (c.getConfigEncrypted() == null || c.getConfigEncrypted().isBlank() ? "真实渠道未配置客户密钥" : "已配置真实渠道"));
             return map;
         }).toList();
     }
@@ -938,12 +944,14 @@ public class AdminService {
         NotificationChannel channel = channels.findAll().stream()
                 .filter(c -> actor.getTenantId().equals(c.getTenantId()) && delivery.getChannel().equals(c.getChannel()))
                 .findFirst().orElse(null);
-        if (channel != null && "local".equals(channel.getDriver())) {
-            delivery.setStatus("simulated");
-            delivery.setErrorMessage("本地模拟发送，未连接真实渠道");
-        } else {
+        AppUser target = users.findById(delivery.getUserId()).orElse(null);
+        if (channel == null || target == null) {
             delivery.setStatus("failed");
-            delivery.setErrorMessage("未配置客户密钥，未向真实渠道发送");
+            delivery.setErrorMessage("发送目标不存在");
+        } else {
+            ChannelDispatchService.Result result = dispatcher.send(channel, target, "通知重试", "请查看系统消息");
+            delivery.setStatus(result.status());
+            delivery.setErrorMessage(result.error());
         }
         delivery.setSentAt(Instant.now());
         deliveries.save(delivery);
@@ -997,6 +1005,26 @@ public class AdminService {
                 .forEach(sheet -> status.put(sheet.getStatus(), status.getOrDefault(sheet.getStatus(), 0) + 1));
         data.put("status_counts", status);
         data.put("unreported", unreportedUsers(actor, LocalDate.now()));
+        java.math.BigDecimal approved = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal pending = java.math.BigDecimal.ZERO;
+        int approvedCount = 0;
+        int pendingCount = 0;
+        for (Timesheet sheet : timesheets.findAll()) {
+            if (!actor.getTenantId().equals(sheet.getTenantId()) || !permissions.canViewTimesheet(actor, sheet)) continue;
+            if ("approved".equals(sheet.getStatus())) {
+                approved = approved.add(sheet.getHours());
+                approvedCount++;
+            } else if ("pending".equals(sheet.getStatus())) {
+                pending = pending.add(sheet.getHours());
+                pendingCount++;
+            }
+        }
+        data.put("totals", Map.of(
+                "approved_hours", approved,
+                "pending_hours", pending,
+                "approved_count", approvedCount,
+                "pending_count", pendingCount
+        ));
         return data;
     }
 
@@ -1145,12 +1173,18 @@ public class AdminService {
         permissions.assertCan(actor, "storage.manage");
         Long typeId = lng(body.get("storage_type_id"));
         StorageType type = typeId == null ? null : storageTypes.findById(typeId).orElse(null);
-        if (type == null || !"local".equals(type.getAdapter())) {
-            return Map.of("ok", false, "message", "当前仅本地目录可在本机验证。对象存储、FTP、SFTP 和共享目录需客户配置后验证，本次未假装连接成功。");
+        if (type == null) return Map.of("ok", false, "message", "存储类型不存在");
+        StorageConfig probe = new StorageConfig();
+        probe.setBasePath(str(body.get("base_path")));
+        if (body.get("config") != null) probe.setConfigEncrypted(Jsons.write(body.get("config")));
+        else {
+            Map<String, Object> cfg = new LinkedHashMap<>();
+            if (body.get("endpoint") != null) cfg.put("endpoint", body.get("endpoint"));
+            if (body.get("access_key") != null) cfg.put("access_key", body.get("access_key"));
+            if (body.get("secret_key") != null) cfg.put("secret_key", body.get("secret_key"));
+            if (!cfg.isEmpty()) probe.setConfigEncrypted(Jsons.write(cfg));
         }
-        String path = str(body.get("base_path"));
-        boolean ok = !path.isBlank() && Files.isDirectory(Path.of(path));
-        return Map.of("ok", ok, "message", ok ? "本地目录可访问" : "本地目录不存在");
+        return storage.test(type, probe);
     }
 
     @Transactional
@@ -1206,21 +1240,18 @@ public class AdminService {
                 .filter(c -> actor.getTenantId().equals(c.getTenantId()) && Boolean.TRUE.equals(c.getActive()))
                 .findFirst().orElseThrow(() -> new ApiException("VALIDATION_FAILED", "尚未配置可用的文件存储", 422));
         StorageType type = storageTypes.findById(config.getStorageTypeId()).orElse(null);
-        if (type == null || !"local".equals(type.getAdapter())) {
-            throw new ApiException("STORAGE_NOT_READY", "当前存储类型尚未接入真实服务，请改用已验证的本地目录或完成客户配置", 422);
+        if (type == null) {
+            throw new ApiException("STORAGE_NOT_READY", "当前存储类型不存在", 422);
         }
         try {
-            Path dir = Path.of(config.getBasePath());
-            Files.createDirectories(dir);
             String stored = UUID.randomUUID() + "-" + name.replaceAll("[\\\\/]", "_");
-            Path path = dir.resolve(stored);
-            file.transferTo(path);
+            String path = storage.store(type, config, stored, file.getBytes());
             Attachment attachment = new Attachment();
             attachment.setTenantId(actor.getTenantId());
             attachment.setTimesheetId(sheet.getId());
             attachment.setStorageConfigId(config.getId());
             attachment.setFileName(name);
-            attachment.setStoragePath(path.toAbsolutePath().toString());
+            attachment.setStoragePath(path);
             attachment.setMimeType(file.getContentType());
             attachment.setSizeBytes(file.getSize());
             attachment.setUploadedBy(actor.getId());
@@ -1232,6 +1263,13 @@ public class AdminService {
         } catch (Exception ex) {
             throw new ApiException("INTERNAL_ERROR", "附件保存失败", 500);
         }
+    }
+
+    public byte[] readAttachment(AppUser actor, Long id) {
+        Attachment attachment = requireAttachment(actor, id);
+        StorageConfig config = storageConfigs.findById(attachment.getStorageConfigId()).orElse(null);
+        StorageType type = config == null ? null : storageTypes.findById(config.getStorageTypeId()).orElse(null);
+        return storage.read(config, type, attachment.getStoragePath());
     }
 
     public Attachment requireAttachment(AppUser actor, Long id) {

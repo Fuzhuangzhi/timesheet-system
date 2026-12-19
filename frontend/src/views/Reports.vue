@@ -3,6 +3,7 @@
     <div>
       <button class="primary" @click="create">新建报表</button>
       <ListToolbar list="reports" :selected="selected" :rows="reports" label-key="name" :fields="['name']" @done="load" />
+      <p v-if="!reports.length" class="muted">还没有报表方案。点击“新建报表”开始设计。</p>
       <div class="side-list">
         <button v-for="item in reports" :key="item.id" :class="{ active: current?.id === item.id }" @click="open(item)">
           <input type="checkbox" :value="item.id" v-model="selected" @click.stop />

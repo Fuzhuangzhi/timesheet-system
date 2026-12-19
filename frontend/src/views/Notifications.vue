@@ -14,11 +14,38 @@
             <td>{{ row.enabled ? '开启' : '关闭' }}</td>
             <td>{{ row.driver === 'local' ? '本地模拟' : row.driver }}</td>
             <td>{{ row.note }}</td>
-            <td><button class="ghost" @click="toggle(row)">{{ row.enabled ? '关闭' : '开启' }}</button></td>
+            <td>
+              <button class="ghost" @click="toggle(row)">{{ row.enabled ? '关闭' : '开启' }}</button>
+              <button v-if="row.channel !== 'in_app'" class="ghost" @click="edit(row)">配置</button>
+            </td>
           </tr>
         </tbody>
       </table>
-      <p class="muted">邮件、企业微信、飞书、钉钉和群机器人当前为本地模拟，未连接真实通道。配置客户密钥前不会假装发送成功。</p>
+      <p class="muted">默认使用本地模拟。把驱动改成 Webhook、SMTP 或企业微信应用，并填写地址或密钥后，系统会真实发送。未配置时会失败，不会假装成功。</p>
+      <div v-if="form" class="panel">
+        <h3>配置{{ channelText(form.channel) }}</h3>
+        <label>驱动</label>
+        <select v-model="form.driver">
+          <option value="local">本地模拟</option>
+          <option value="webhook">Webhook</option>
+          <option v-if="form.channel === 'email'" value="smtp">SMTP</option>
+          <option v-if="form.channel === 'wecom'" value="wecom">企业微信应用</option>
+        </select>
+        <label>Webhook 地址</label><input v-model="form.webhook_url" />
+        <template v-if="form.driver === 'smtp'">
+          <label>SMTP 主机</label><input v-model="form.smtp_host" />
+          <label>端口</label><input v-model="form.smtp_port" />
+          <label>账号</label><input v-model="form.username" />
+          <label>密码</label><input v-model="form.password" type="password" />
+          <label>发件人</label><input v-model="form.from" />
+        </template>
+        <template v-if="form.driver === 'wecom'">
+          <label>企业 ID</label><input v-model="form.corp_id" />
+          <label>应用密钥</label><input v-model="form.corp_secret" type="password" />
+          <label>AgentId</label><input v-model="form.agent_id" />
+        </template>
+        <div class="row"><button class="primary" @click="saveChannel">保存配置</button><button class="ghost" @click="form = null">取消</button></div>
+      </div>
       <h3>事件</h3>
       <p>待审批、审批通过、审批驳回、审批超时、审批被转交、每日未申报提醒、接口错误或系统资源告警。接收人按审批和权限规则确定。</p>
     </div>
@@ -84,6 +111,7 @@ const channel = ref('')
 const result = ref('')
 const receiver = ref('')
 const error = ref('')
+const form = ref(null)
 const visibleDeliveries = computed(() => deliveries.value.filter(row => {
   if (channel.value && row.channel !== channel.value) return false
   if (result.value && row.status !== result.value) return false
@@ -103,6 +131,23 @@ async function load() {
 }
 async function toggle(row) {
   try { await api('/api/v1/notification-channels/' + row.id, { method: 'PUT', body: JSON.stringify({ enabled: !row.enabled }) }); await load() } catch (e) { error.value = e.message }
+}
+function edit(row) {
+  form.value = { id: row.id, channel: row.channel, driver: row.driver || 'local', webhook_url: '', smtp_host: '', smtp_port: '587', username: '', password: '', from: '', corp_id: '', corp_secret: '', agent_id: '' }
+}
+async function saveChannel() {
+  try {
+    await api('/api/v1/notification-channels/' + form.value.id, { method: 'PUT', body: JSON.stringify({
+      driver: form.value.driver,
+      config: {
+        webhook_url: form.value.webhook_url, smtp_host: form.value.smtp_host, smtp_port: form.value.smtp_port,
+        username: form.value.username, password: form.value.password, from: form.value.from,
+        corp_id: form.value.corp_id, corp_secret: form.value.corp_secret, agent_id: form.value.agent_id
+      }
+    }) })
+    form.value = null
+    await load()
+  } catch (e) { error.value = e.message }
 }
 async function retry(id) {
   try { await api('/api/v1/notification-deliveries/' + id + '/retry', { method: 'POST' }); await load() } catch (e) { error.value = e.message }

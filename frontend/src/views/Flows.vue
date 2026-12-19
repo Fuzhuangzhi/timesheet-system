@@ -8,8 +8,8 @@
           <input type="checkbox" :value="flow.id" v-model="selected" @click.stop />
           {{ flow.name }} <span class="tag" :class="statusTag(flow.status)">{{ statusText(flow.status) }}</span>
           <div class="muted">{{ flow.scope_type }} · 版本 {{ flow.current_version }}</div>
-          <div class="muted">{{ flow.created_by_name }} {{ flow.created_at }}</div>
-          <div class="muted">{{ flow.updated_by_name }} {{ flow.updated_at }}</div>
+          <div class="muted">{{ flow.created_by_name }} {{ formatTime(flow.created_at) }}</div>
+          <div class="muted">{{ flow.updated_by_name }} {{ formatTime(flow.updated_at) }}</div>
         </button>
       </div>
     </div>
@@ -30,6 +30,17 @@
           <button class="ghost" @click="addNode('approval')">添加审批节点</button>
           <button class="ghost" @click="addNode('condition')">添加条件分支</button>
           <button class="ghost" @click="addNode('cc')">添加抄送节点</button>
+        </div>
+        <p class="muted">在画布上拖动节点调整位置，点击节点后可在下方修改审批人、时限和驳回去向。</p>
+        <div class="flow-board" @mousemove="dragMove" @mouseup="drag = null" @mouseleave="drag = null">
+          <svg class="flow-edges">
+            <line v-for="(edge, index) in canvasEdges" :key="index" :x1="edge.x1" :y1="edge.y1" :x2="edge.x2" :y2="edge.y2" stroke="#64748b" stroke-width="2" />
+          </svg>
+          <button v-for="(node, index) in nodes" :key="'canvas-' + node.id" type="button" class="flow-canvas-node" :class="[node.type, { active: selectedNode?.id === node.id }]"
+            :style="{ left: (node.x ?? 40) + 'px', top: (node.y ?? (24 + index * 78)) + 'px' }"
+            @mousedown="startDrag(index, $event)" @click="selectedNode = node">
+            {{ node.name || node.type }}
+          </button>
         </div>
         <div v-for="(node, index) in nodes" :key="node.id" class="flow-node" @click="selectedNode = node">
           <strong>{{ node.name || node.type }}</strong>
@@ -84,10 +95,10 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import ListToolbar from '../components/ListToolbar.vue'
-import { statusTag, statusText } from '../session'
+import { formatTime, statusTag, statusText } from '../session'
 
 const flows = ref([])
 const departments = ref([])
@@ -102,6 +113,33 @@ const versions = ref([])
 const tab = ref('diagram')
 const errors = ref([])
 const notice = ref('')
+const drag = ref(null)
+const canvasEdges = computed(() => {
+  const edges = []
+  for (let i = 0; i < nodes.value.length - 1; i++) {
+    const from = nodes.value[i]
+    const to = nodes.value[i + 1]
+    edges.push({
+      x1: (from.x ?? 40) + 70,
+      y1: (from.y ?? (24 + i * 78)) + 18,
+      x2: (to.x ?? 40) + 70,
+      y2: (to.y ?? (24 + (i + 1) * 78)) + 18
+    })
+  }
+  return edges
+})
+function startDrag(index, event) {
+  const node = nodes.value[index]
+  drag.value = { index, dx: event.offsetX, dy: event.offsetY }
+  selectedNode.value = node
+}
+function dragMove(event) {
+  if (!drag.value) return
+  const box = event.currentTarget.getBoundingClientRect()
+  const node = nodes.value[drag.value.index]
+  node.x = Math.max(0, event.clientX - box.left - drag.value.dx)
+  node.y = Math.max(0, event.clientY - box.top - drag.value.dy)
+}
 
 async function load() {
   flows.value = (await api('/api/v1/approval-flows')).data || []
@@ -113,7 +151,7 @@ async function load() {
 async function open(flow) {
   current.value = { ...flow, scope_ids: [...(flow.scope_ids || [])] }
   const diagram = (await api('/api/v1/approval-flows/' + flow.id + '/diagram')).data
-  nodes.value = (diagram.definition?.nodes || []).map(node => ({ reject_to: 'submitter', ...node }))
+  nodes.value = (diagram.definition?.nodes || []).map((node, index) => ({ reject_to: 'submitter', x: 40, y: 24 + index * 78, ...node }))
   versions.value = (await api('/api/v1/approval-flows/' + flow.id + '/versions')).data || []
   selectedNode.value = null
   tab.value = 'diagram'

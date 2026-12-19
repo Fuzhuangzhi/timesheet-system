@@ -1,6 +1,6 @@
 <template>
   <div class="layout">
-    <aside>
+    <aside :class="{ open: navOpen }" @click="navOpen = false">
       <div class="brand">工时管理</div>
       <template v-for="group in nav" :key="group.group">
         <div class="group">{{ group.group }}</div>
@@ -9,7 +9,10 @@
     </aside>
     <section>
       <header class="topbar">
-        <strong>{{ title }}</strong>
+        <div class="row">
+          <button class="ghost menu-btn" @click="navOpen = !navOpen">菜单</button>
+          <strong>{{ title }}</strong>
+        </div>
         <div class="row">
           <button class="ghost" @click="openMessages">消息 {{ unread }}</button>
           <span class="muted">{{ roleText }}</span>
@@ -64,6 +67,7 @@ const router = useRouter()
 const user = ref(currentUser())
 const nav = computed(() => visibleNav(user.value))
 const menu = ref(false)
+const navOpen = ref(false)
 const passwordOpen = ref(false)
 const forcePassword = ref(Boolean(user.value.must_change_password))
 const messagesOpen = ref(false)

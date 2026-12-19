@@ -87,6 +87,12 @@ public class ApiController {
         return ok(auth.pollWechat(ticket, client));
     }
 
+    @GetMapping("/auth/wechat/callback")
+    public Map<String, Object> wechatCallback(@RequestParam String code, @RequestParam String state) {
+        auth.completeWechatCallback(state, code);
+        return ok(Map.of("status", "confirmed"));
+    }
+
     @PostMapping("/auth/wecom-login")
     public Map<String, Object> wecom(@RequestBody Map<String, Object> body, @RequestHeader(value = "X-Client", defaultValue = "miniapp") String client) {
         return ok(auth.wecomLogin(str(body.get("tenant_code")), str(body.get("wecom_userid")), client));
@@ -376,7 +382,7 @@ public class ApiController {
     @GetMapping("/attachments/{id}/download")
     public ResponseEntity<byte[]> download(@PathVariable Long id) throws Exception {
         Attachment attachment = admin.requireAttachment(user(), id);
-        byte[] bytes = Files.readAllBytes(Path.of(attachment.getStoragePath()));
+        byte[] bytes = admin.readAttachment(user(), id);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + attachment.getFileName() + "\"")
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)

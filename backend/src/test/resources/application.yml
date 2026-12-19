@@ -13,7 +13,14 @@ app:
   jwt-secret: test-only-jwt-secret-please-change-32b
   jwt-hours: 12
   sms-driver: local
+  sms-url: ""
+  sms-token: ""
   wechat-driver: local
+  wechat-app-id: ""
+  wechat-app-secret: ""
+  wechat-redirect: ""
   wecom-driver: local
+  wecom-corp-id: ""
+  wecom-secret: ""
   notify-driver: local
   cors-origins: http://localhost:5173

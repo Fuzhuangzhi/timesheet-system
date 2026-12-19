@@ -30,8 +30,15 @@ app:
   jwt-secret: ${JWT_SECRET:local-dev-only-change-me-please-32bytes!!}
   jwt-hours: 12
   sms-driver: ${SMS_DRIVER:local}
+  sms-url: ${SMS_URL:}
+  sms-token: ${SMS_TOKEN:}
   wechat-driver: ${WECHAT_DRIVER:local}
+  wechat-app-id: ${WECHAT_APP_ID:}
+  wechat-app-secret: ${WECHAT_APP_SECRET:}
+  wechat-redirect: ${WECHAT_REDIRECT:}
   wecom-driver: ${WECOM_DRIVER:local}
+  wecom-corp-id: ${WECOM_CORP_ID:}
+  wecom-secret: ${WECOM_SECRET:}
   notify-driver: ${NOTIFY_DRIVER:local}
   cors-origins: ${CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
 

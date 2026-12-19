@@ -34,13 +34,27 @@ public class AuthService {
     private final JwtService jwt;
     private final PermissionService permissions;
     private final AuditService audit;
+    private final ChannelDispatchService dispatcher;
     private final String smsDriver;
     private final String wechatDriver;
+    private final String wecomDriver;
+    private final String smsUrl;
+    private final String smsToken;
+    private final String wechatAppId;
+    private final String wechatAppSecret;
+    private final String wechatRedirect;
+    private final String wecomCorpId;
+    private final String wecomSecret;
 
     public AuthService(TenantRepository tenants, AppUserRepository users, PlatformAdminRepository admins,
                        SmsCodeRepository smsCodes, WechatTicketRepository tickets, PasswordEncoder encoder,
-                       JwtService jwt, PermissionService permissions, AuditService audit,
-                       @Value("${app.sms-driver}") String smsDriver, @Value("${app.wechat-driver}") String wechatDriver) {
+                       JwtService jwt, PermissionService permissions, AuditService audit, ChannelDispatchService dispatcher,
+                       @Value("${app.sms-driver}") String smsDriver, @Value("${app.wechat-driver}") String wechatDriver,
+                       @Value("${app.wecom-driver:local}") String wecomDriver,
+                       @Value("${app.sms-url:}") String smsUrl, @Value("${app.sms-token:}") String smsToken,
+                       @Value("${app.wechat-app-id:}") String wechatAppId, @Value("${app.wechat-app-secret:}") String wechatAppSecret,
+                       @Value("${app.wechat-redirect:}") String wechatRedirect,
+                       @Value("${app.wecom-corp-id:}") String wecomCorpId, @Value("${app.wecom-secret:}") String wecomSecret) {
         this.tenants = tenants;
         this.users = users;
         this.admins = admins;
@@ -50,8 +64,17 @@ public class AuthService {
         this.jwt = jwt;
         this.permissions = permissions;
         this.audit = audit;
+        this.dispatcher = dispatcher;
         this.smsDriver = smsDriver;
         this.wechatDriver = wechatDriver;
+        this.wecomDriver = wecomDriver;
+        this.smsUrl = smsUrl;
+        this.smsToken = smsToken;
+        this.wechatAppId = wechatAppId;
+        this.wechatAppSecret = wechatAppSecret;
+        this.wechatRedirect = wechatRedirect;
+        this.wecomCorpId = wecomCorpId;
+        this.wecomSecret = wecomSecret;
     }
 
     public Tenant requireTenant(String code) {
@@ -149,7 +172,11 @@ public class AuthService {
             data.put("local_code", code);
             data.put("message", "当前为本地短信实现，未连接真实短信通道。验证码仅用于本地联调。");
         } else {
-            data.put("message", "短信通道未配置客户密钥，未向真实通道发送");
+            ChannelDispatchService.Result sent = dispatcher.sendSms(smsDriver, smsUrl, smsToken, phone, code, purpose);
+            if (!"success".equals(sent.status())) {
+                throw new ApiException("SMS_SEND_FAILED", sent.error() == null ? "短信通道未配置客户密钥，未向真实通道发送" : sent.error(), 422);
+            }
+            data.put("message", "验证码已发送");
         }
         return data;
     }
@@ -191,9 +218,14 @@ public class AuthService {
         data.put("ticket", ticket.getTicket());
         data.put("expires_in", 300);
         data.put("driver", wechatDriver);
-        data.put("message", "local".equals(wechatDriver)
-                ? "当前为本地微信登录实现，未连接微信开放平台。可在本地确认扫码。"
-                : "微信开放平台尚未配置客户密钥");
+        if ("local".equals(wechatDriver)) {
+            data.put("message", "当前为本地微信登录实现，未连接微信开放平台。可在本地确认扫码。");
+        } else if (wechatAppId.isBlank() || wechatAppSecret.isBlank() || wechatRedirect.isBlank()) {
+            data.put("message", "微信开放平台尚未配置客户密钥");
+        } else {
+            data.put("qr_url", dispatcher.wechatQrUrl(wechatAppId, wechatRedirect, ticket.getTicket()));
+            data.put("message", "请使用微信扫码");
+        }
         return data;
     }
 
@@ -232,6 +264,28 @@ public class AuthService {
         Map<String, Object> data = new LinkedHashMap<>(issue(user, client, "wechat"));
         data.put("status", "confirmed");
         return data;
+    }
+
+    @Transactional
+    public void completeWechatCallback(String ticket, String code) {
+        if ("local".equals(wechatDriver)) {
+            throw new ApiException("WECHAT_LOCAL_ONLY", "当前为本地微信模拟，请使用本地确认接口", 400);
+        }
+        if (wechatAppId.isBlank() || wechatAppSecret.isBlank()) {
+            throw new ApiException("WECHAT_NOT_CONFIGURED", "微信开放平台尚未配置客户密钥", 422);
+        }
+        WechatTicket row = tickets.findAll().stream().filter(t -> ticket.equals(t.getTicket())).findFirst()
+                .orElseThrow(() -> new ApiException("WECHAT_TICKET_EXPIRED", "二维码不存在或已过期", 400));
+        if (row.getExpiresAt().isBefore(Instant.now())) {
+            throw new ApiException("WECHAT_TICKET_EXPIRED", "二维码已过期，请刷新", 400);
+        }
+        try {
+            row.setOpenid(dispatcher.wechatOpenid(wechatAppId, wechatAppSecret, code));
+        } catch (Exception ex) {
+            throw new ApiException("WECHAT_LOGIN_FAILED", "微信登录失败：" + ex.getMessage(), 401);
+        }
+        row.setStatus("confirmed");
+        tickets.save(row);
     }
 
     @Transactional
@@ -284,8 +338,20 @@ public class AuthService {
         if (wecomUserid == null || wecomUserid.isBlank()) {
             throw new ApiException("VALIDATION_FAILED", "企业微信登录凭证必填", 422);
         }
+        String userid = wecomUserid;
+        if (!"local".equals(wecomDriver)) {
+            if (wecomCorpId.isBlank() || wecomSecret.isBlank()) {
+                throw new ApiException("WECOM_NOT_CONFIGURED", "企业微信尚未配置客户密钥", 422);
+            }
+            try {
+                userid = dispatcher.wecomUserid(wecomCorpId, wecomSecret, wecomUserid);
+            } catch (Exception ex) {
+                throw new ApiException("WECOM_LOGIN_FAILED", "企业微信登录失败：" + ex.getMessage(), 401);
+            }
+        }
+        String bound = userid;
         AppUser user = users.findAll().stream()
-                .filter(u -> tenant.getId().equals(u.getTenantId()) && wecomUserid.equals(u.getWecomUserid()))
+                .filter(u -> tenant.getId().equals(u.getTenantId()) && bound.equals(u.getWecomUserid()))
                 .findFirst().orElse(null);
         if (user == null) {
             audit.record("login_failed", "auth", null, null, null, null, "failure", "企业微信未绑定", "wecom");
